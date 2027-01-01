@@ -251,6 +251,8 @@ class FakeCoder:
         return self.installed
 
     def write(self, messages: Any, cancelled: Any, seed: int = 0, on_lines: Any = None) -> str | None:
+        if messages[0]["content"] == engine.BRIEF:
+            return "One large figure in the middle, one button under it."
         self.asked.append(messages[-1]["content"])
         self.on_write()
         if cancelled():
@@ -268,6 +270,11 @@ class FakeModel:
         self.choice = 0
         self.listed = ""
         self.last_stats = None
+
+    def look(self, *rest: Any, **more: Any) -> Any:
+        return self.eyes.pop(0) if self.eyes else None
+
+    eyes: list[Any] = []
 
     def ask(self, reply: type, system: str, user: str, cancelled: Any = None) -> Any:
         if reply is jobs.Way:
@@ -454,6 +461,22 @@ def test_a_broken_button_is_found(douglas: Any) -> None:
     douglas.agent.gate.request = lambda text, **k: False
     douglas.agent.run_task("Build a small counter app")
     assert len(coder.asked) == 2 and "AttributeError" in coder.asked[1] and "I pressed" in douglas.said[-1]
+
+
+@pytest.mark.skipif(not config.IS_WINDOWS, reason="pictures of windows need Windows")
+def test_its_window_is_looked_at_and_improved_once(douglas: Any) -> None:
+    """A second version that fails never replaces the first one that works."""
+    picture = engine.window_picture(engine.code_of(APP) or "")
+    assert picture is not None and picture.width > 80
+    better = APP.replace("self.n += 1", "self.n += 2")
+    cut = engine.window_seen("import tkinter as tk\nr = tk.Tk()\nr.geometry('300x200')\nf = tk.Frame(r, width=200, height=20)\nf.pack_propagate(False)\nf.pack()\ntk.Label(f, text='Bill Splitter', font=('Segoe UI', 30)).pack(fill='both')\ntk.Label(r, text='fits').pack()\nr.mainloop()")[1]
+    assert len(cut) == 1 and "Bill Splitter" in cut[0] and "cut off" in cut[0]
+    for second, kept in ((better, better), (APP.replace("self.n += 1", "self.m += 1"), APP)):
+        shop = engine.Workshop(lambda folder: None)
+        coder, looks = FakeCoder(APP, second), iter(["Make the figure larger", "never asked again"])
+        result = engine.build_program(shop, coder, "A counter", lambda: False, look=lambda seen: next(looks))
+        assert result is not None and result.sure and result.program.strip() == engine.code_of(kept).strip() and "THE DESIGN:" in coder.asked[0] and "larger" in coder.asked[1]
+        shop.close()
 
 
 def test_copies_have_limits(tmp_path: Path) -> None:

@@ -136,8 +136,13 @@ def test_file_talk_never_reaches_a_web_search(tmp_path: Path) -> None:
     talk.add("user", "Nice weather")
     assert "Brunner" in talk.context() and "Brunner" not in talk.context(for_web=True) and "Nice weather" in talk.context(for_web=True)
     source = (config.ROOT / "main.py").read_text("utf-8")
-    for call in ("services.wanted(", "lookup.look_up(", "self._gather(goal, "):
+    for call in ("services.wanted(", "self._gather(goal, "):
         assert "context(for_web=True)" in source[source.index(call):source.index(call) + 160], call
+    # A request that was made complete can hold a name out of a file. Then the user sees it before it goes online.
+    assert talk.only_in_files("Is Helga Brunner a good landlord, rent 1640?", "is she a good landlord?") == ["Helga", "Brunner", "1640"]
+    assert talk.only_in_files("Is Brunner a good landlord?", "is Brunner a good landlord?") == [] and talk.only_in_files("Weather in Basel", "") == []
+    for way in ("def _find_out(", "def _gather(", "def web("):  # every way to the web asks that
+        assert "_may_go_online(" in source[source.index(way):source.index(way) + 900], way
 
 
 # --- Finding and answering ----------------------------------------------------------------------------

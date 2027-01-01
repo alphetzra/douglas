@@ -32,6 +32,7 @@ class Recent:
     def __init__(self) -> None:
         self._done: deque[Done] = deque(maxlen=config.RECENT_TASKS)
         self.text = ""  # the last text Douglas wrote for the user
+        self.apart = False  # the present request has nothing to do with what was before
 
     def add(self, goal: str, app: str, result: str, steps: list[str]) -> None:
         self._done.append(Done(goal, app, result, steps[-6:]))
@@ -40,7 +41,9 @@ class Recent:
         return self._done[-1] if self._done and time.monotonic() - self._done[-1].at < config.RECENT_S else None
 
     def for_prompt(self) -> str:
-        """The last requests, newest last. Only the newest with its steps."""
+        """The last requests, newest last. Only the newest with its steps. Nothing if the present one stands on its own."""
+        if self.apart:
+            return ""
         now = time.monotonic()
         done = [d for d in self._done if now - d.at < config.RECENT_S]
         lines = [f'- "{d.goal[:200]}" in {d.app or "no program"}: {d.result}' for d in done]
@@ -51,7 +54,7 @@ class Recent:
     def explained(self, goal: str) -> str:
         """The goal with what it refers to, for questions to the model without a picture."""
         last = self.last()
-        if last is None or not _REFERS.search(goal):
+        if last is None or self.apart or not _REFERS.search(goal):
             return goal
         return f'{goal}\n(Just before, the user asked: "{last.goal[:300]}")'
 

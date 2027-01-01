@@ -106,6 +106,23 @@ def _summary(found: Findings, good: int) -> list[str]:
     return lines
 
 
+def sheets(found: Findings) -> list[Any]:
+    """The same as plain tables, for a design of their own."""
+    from core.design import Sheet
+    book = build(found)
+
+    def table(name: str, t: Table) -> Sheet:
+        rows = [["" if v is None else v.isoformat() if isinstance(v, date) else v for v in row] for row in t.rows]
+        return Sheet(name, [c.name for c in t.columns], rows, rows)
+    glance = [*[[name, value] for name, _, value in book.figures], *[[f"{count.title}: {name}", n] for count in book.counts for name, n in count.values]]
+    out = [table("Results", book.main)]
+    if glance:
+        out.append(Sheet("At a glance", ["What", "Value"], glance, glance))
+    out += [table(t.name, t) for t in book.more if t.rows]
+    notes = [[line] for line in [*book.findings, *book.notes]]
+    return [*out, Sheet("About this", ["Sources and notes"], notes, notes)]
+
+
 def save(found: Findings, folder: Path) -> Path:
     name = re.sub(r'[<>:"/\\|?*\x00-\x1f]', " ", found.order.title).strip()[:70] or "Research"
     return write_workbook(build(found), folder / f"{name}.xlsx")

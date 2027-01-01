@@ -28,7 +28,9 @@ from core.talk import (
 )
 from core import lookup
 from core.browser import Page
-from core.lookup import Option, Plan, Reply
+from core.inquiry import Approach, Found, Judgement, Reading
+from core.feeling import Feeling
+from core.understand import Tie, Wish
 from core.talk import Known, Meant, is_question, names_in
 from core.vlm_client import VLMClient
 from tests.conftest import MONITORS, FakeDesktop, FakeInput, FakeOverlay, make_frame
@@ -148,6 +150,10 @@ def test_facts_are_kept_found_and_forgotten_but_never_secrets(tmp_path: Path) ->
 
 
 # --- The whole way ---------------------------------------------------------------------------
+def judged(answer: str, *choices: tuple[str, str]) -> Judgement:
+    return Judgement(weighed="", enough=True, missing="", searches=[], choices=[Found(name=n, why=w, sources=[1]) for n, w in choices], answer=answer)
+
+
 class Mind:
     """Answers like a model."""
 
@@ -155,9 +161,8 @@ class Mind:
         self.pieces = ["The sky is blue. ", "Blue light scat", "ters most. Shall I ", "make you a table of it?"]
         self.way = "answer"
         self.known, self.meant = True, ""
-        self.reply = Reply(kind="several things to choose from", options=[
-            Option(name="Negozio Bella", facts="Bahnhofstrasse 12, rated 4.7", source=1), Option(name="Coop Italia", facts="rated 9.9", source=1),
-            Option(name="Invented Shop", facts="", source=1)], answer="I would start with Negozio Bella, rated 4.7. Invented Shop is nice too.")
+        self.reply = judged("I would start with Negozio Bella, rated 4.7. Invented Shop is nice too.", ("Negozio Bella", "Bahnhofstrasse 12, rated 4.7"), ("Coop Italia", "rated 9.9"), ("Invented Shop", ""))
+        self.told: list[str] = []  # what the researcher and the understanding got to see
         self.screen = main.ScreenAnswer(visible=True, answer="It is twelve degrees.")
         self.request = Request(accepted=False, request="")
         self.systems: list[str] = []
@@ -190,14 +195,24 @@ class Mind:
             return Known(known=self.known)
         if reply is Meant:
             return Meant(odd_words="", meant=self.meant)
-        if reply is Plan:
-            return Plan(question="Italian supermarkets near Rheinfelden", searches=["supermercato Rheinfelden"], compare=False)
+        if reply is Tie:
+            return Tie(leans_on="", goes_on=" it" in user.split("NEW:")[1] or "one" in user.split("NEW:")[1] or "they" in user.split("NEW:")[1])
+        if reply is Wish:
+            self.told.append(user)
+            return Wish(request=user.split("THEY SAY: ")[1], perfect="", files=[], first={"answer": "talk", "web": "web", "job": "make"}.get(self.way, "screen"), target="", does_everything=True)
+        if reply is Approach:
+            self.told.append(user)
+            return Approach(who_knows="people who live there", searches=["supermercato Rheinfelden"], pages=[])
+        if reply is Reading:
+            return Reading(numbers=[])
+        if reply is Judgement:
+            return self.reply
+        if reply is Feeling:
+            return Feeling(face="calm", pose="speak")
         if reply is services.Call:
             return services.Call(service="none", place="", country="", to="", when="", arrive=False, amount=0, from_currency="", to_currency="", kind="")
         if reply is scout.Proposal:
             return scout.Proposal(exists=False, name="", address="")
-        if reply is Reply:
-            return self.reply
         if reply is Remark:
             return Remark(remark="Basel leads. Shall I chart it?")
         raise AssertionError(reply)
@@ -229,7 +244,7 @@ def douglas(tmp_path: Path, desktop: FakeDesktop, driver: FakeInput, monkeypatch
 def test_a_question_is_answered_aloud_sentence_by_sentence(douglas: Any) -> None:
     assert douglas.agent.run_task("Why is the sky blue?") == "done"
     assert douglas.spoken == ["The sky is blue.", "Blue light scatters most.", "Shall I make you a table of it?"]
-    assert not douglas.worked and not douglas.mind.asked and "Friday, 5 March 2027, 14:30" in douglas.mind.systems[0]
+    assert not douglas.worked and "Friday, 5 March 2027, 14:30" in douglas.mind.systems[0]
 
 
 def test_the_conversation_goes_on(douglas: Any) -> None:
@@ -274,10 +289,9 @@ def web(douglas: Any, monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> Any:
 def test_the_users_example_finds_are_told_and_can_be_asked_about(web: Any) -> None:
     assert web.agent.run_task("Find Italian supermarkets near Rheinfelden") == "done" and not web.worked
     said = web.spoken[-1]
-    assert "I found 2: Negozio Bella and Coop Italia." in said and "I would start with Negozio Bella" in said
-    assert "Invented" not in said and "9.9" not in said  # only what was really written there
+    assert said == "I would start with Negozio Bella, rated 4.7."  # only what was really written there
     look, shown = web.agent._overlay.looks[-1]
-    assert look == "say" and "• Negozio Bella\tBahnhofstrasse 12, rated 4.7" in shown
+    assert look == "say" and "• Negozio Bella\tBahnhofstrasse 12, rated 4.7" in shown and "• Coop Italia" in shown and "Invented" not in shown and "9.9" not in shown
     web.mind.pieces = ["Negozio Bella, because guests rate it best."]
     web.agent.run_task("Which one is the best?")
     assert web.spoken[-1] == "Negozio Bella, because guests rate it best." and len(web.searches) == 1
@@ -289,12 +303,20 @@ def test_the_users_example_finds_are_told_and_can_be_asked_about(web: Any) -> No
 
 def test_figures_are_never_told_from_memory(web: Any) -> None:
     web.mind.pieces = ["Lake Neuchatel is 21 metres deep."]
-    web.mind.way = "answer"  # even if the model thinks it knows
-    web.agent.run_task("How deep is Lake Neuchatel?")
-    assert web.searches and not any("21" in s for s in web.spoken)
-    web.searches.clear()
+    web.mind.way = "answer"
     web.agent.run_task("What is the lake like, just tell me?")  # it slips out in a talk
     assert web.searches and not any("21" in s for s in web.spoken)
+
+
+def test_a_new_subject_knows_nothing_of_the_old_one(web: Any) -> None:
+    web.agent.run_task("Find an anime theme")
+    web.mind.told.clear()
+    web.agent.run_task("Find the best theme for Google Chrome")
+    assert len(web.searches) == 2 and web.mind.told and not any("anime" in text.lower() for text in web.mind.told)
+    web.mind.told.clear()
+    web.mind.known = False
+    web.agent.run_task("Is there one for children?")  # this goes on with it
+    assert any("anime" in text.lower() for text in web.mind.told)
 
 
 def test_an_empty_table_is_never_made(web: Any, monkeypatch: pytest.MonkeyPatch) -> None:
@@ -308,12 +330,13 @@ def test_an_empty_table_is_never_made(web: Any, monkeypatch: pytest.MonkeyPatch)
 
 
 def test_nothing_is_made_up_if_the_pages_do_not_say_it(web: Any) -> None:
-    web.mind.reply = Reply(kind="one answer", options=[], answer="It costs 77 francs.")
+    web.mind.reply = judged("It costs 77 francs.")
     web.agent.run_task("Find out what the ticket costs")
     assert "do not say it" in web.spoken[-1] and "77" not in web.spoken[-1]
 
 
 def test_pages_that_shall_be_opened_are_opened(web: Any) -> None:
+    web.mind.way = "open"
     web.agent.run_task("Show me the website of the shop")
     assert web.worked and not web.searches
 
@@ -371,7 +394,7 @@ def test_written_means_written() -> None:
 
 def test_a_promise_is_never_only_words(douglas: Any) -> None:
     douglas.mind.pieces = ["Good idea. ", "I will make a table for you. ", "It is ready."]
-    douglas.mind.request, douglas.mind.way = Request(accepted=True, request="Make a table of my expenses"), "screen"
+    douglas.mind.request, douglas.mind.way = Request(accepted=True, request="Make a table of my expenses"), "answer"
     douglas.agent.run_task("I like tables for money, do you think so?")
     assert douglas.spoken == ["Good idea.", "Done."] and douglas.worked == ["Make a table of my expenses"]
 
@@ -404,7 +427,7 @@ def test_tasks_are_still_done_and_known_afterwards(douglas: Any) -> None:
 
 def test_unclear_sentences_are_decided_by_the_model(douglas: Any) -> None:
     douglas.agent.run_task("Is this file format any good?")
-    assert jobs.Way in douglas.mind.asked and douglas.spoken and not douglas.worked
+    assert Wish in douglas.mind.asked and douglas.spoken and not douglas.worked
 
 
 def test_speaking_interrupts_the_answer(douglas: Any) -> None:

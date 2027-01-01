@@ -164,6 +164,12 @@ class Calc:
         if n in ("COUNTIF", "COUNTIFS"): return sum(hits(a))
         if n == "SUMIF": return sum(v for v, h in zip(li(a[2] if len(a) > 2 else a[0]), hits(a[:2])) if h and isn(v))
         if n == "SUMIFS": return sum(v for v, h in zip(li(a[0]), hits(a[1:])) if h and isn(v))
+        if n == "AVERAGEIFS": v = [v for v, h in zip(li(a[0]), hits(a[1:])) if h and isn(v)]; return sum(v) / len(v)
+        if n in ("LARGE", "SMALL"):
+            v = sorted(nums(a[:1]), reverse=n == "LARGE"); k = int(num(a[1]))
+            if not 1 <= k <= len(v): raise XlError("#NUM!")
+            return v[k - 1]
+        if n == "MEDIAN": v = sorted(nums(a)); return (v[(len(v) - 1) // 2] + v[len(v) // 2]) / 2
         if n == "SUMPRODUCT":
             out = 0
             for row in zip(*map(li, a)):

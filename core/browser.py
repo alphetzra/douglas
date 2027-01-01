@@ -91,6 +91,28 @@ class GuestBrowser:
     def search(self, words: str) -> Page:
         return self._open(config.SEARCH_URL + quote_plus(words))
 
+    def pictures(self, words: str) -> Any:
+        """What a picture search shows, as one picture of the window. Only for looking: nothing is saved."""
+        from core.winpic import picture_of_window
+        self._open(f"{config.SEARCH_URL}{quote_plus(words)}&iax=images&ia=images")
+        if self._window is not None:  # its own guest window, made larger so that more can be seen at once
+            import ctypes
+            ctypes.WinDLL("user32").SetWindowPos(ctypes.c_void_p(self._window), None, 40, 20, 1500, 1180, 0x0014)
+        last, same = b"", 0
+        for _ in range(12):  # until the small pictures have come
+            if self._window is None or self._should_stop():
+                return None
+            time.sleep(0.4)
+            image = picture_of_window(self._window)
+            if image is None:
+                continue
+            now = image.resize((64, 48)).tobytes()
+            same = same + 1 if sum(abs(a - b) for a, b in zip(now, last)) < 9000 and last else 0
+            last = now
+            if same >= 2:
+                break
+        return image
+
     def read(self, url: str) -> Page:
         if not is_readable_address(url):
             raise SecurityError(f"Address not allowed: {url[:80]}")

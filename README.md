@@ -12,6 +12,9 @@ works with your files, your programs and your screen. The language model, the he
 
 - **Understands your files.** Ask what your rental contract says, or let it list all open bills in an Excel file.
 - **Makes things.** Letters, summaries, Word, Excel and PDF files, and small programs with a window.
+- **Designs them itself.** It has no templates. It looks at the best real examples in a guest window, takes the strongest part of each, designs
+  the page, looks at its own work and improves it.
+- **Learns the best way.** For work worth it, it finds out how the best people do it, compares the ways and remembers the strongest.
 - **Follows examples.** Drop a file or a screenshot on the island and say "make one like this".
 - **Operates Windows.** Windows, sound, files, settings and programs, by more than 80 direct skills, or by looking and clicking.
 - **Learns programs.** Say "learn the application called ...". It reads the menus, the manual, guides and the words of
@@ -39,6 +42,7 @@ Step by step: [SETUP_AND_RUN.md](SETUP_AND_RUN.md)
 - It is a research prototype by one author and was tested on one PC.
 - It speaks and understands English only.
 - A model of this size makes mistakes. Read letters and check important figures before you use them.
+- Good work takes time: about a minute for a designed document or workbook, four to six minutes for a program.
 - It can use your mouse and keyboard. Push the mouse into a corner of the screen, or press `Esc` twice, to stop it.
 
 ## License

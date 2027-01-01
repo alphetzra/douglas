@@ -9,9 +9,10 @@ import pytest
 
 import config
 import main
-from core import adviser
+from core import adviser, design
 from core.adviser import Choice, Interview, Watches
 from core.build import jobs
+from core.understand import Tie, Wish as TheirWish
 from core.memory import EpisodicMemory
 from core.orders import Order, understand
 from core.reminders import Reminders
@@ -97,8 +98,13 @@ class Mind:
         self.asked: list[str] = []
         self.last_stats = None
 
+    def compose(self, *rest: Any, **more: Any) -> str:
+        return ""  # without a design the files are plain
+
     def ask(self, reply: type, system: str, user: str, cancelled: Any = None) -> Any:
         self.asked.append(user)
+        if reply is design.SheetPlan:
+            return None
         if reply is Order:
             return Order(kind="table of real items from the web", questions=["What is your budget?"], assumptions="")
         if reply is Interview:
@@ -107,8 +113,10 @@ class Mind:
             return ORDER
         if reply is Choice:
             return Choice(ways=[])
-        if reply is jobs.Way:
-            return jobs.Way(way="web", ask="")
+        if reply is Tie:
+            return Tie(leans_on="", goes_on=False)
+        if reply is TheirWish:
+            return TheirWish(request=user.split("THEY SAY: ")[1], perfect="", files=[], first="offers", target="", does_everything=True)
         raise AssertionError(reply)
 
     def converse(self, messages: Any, cancelled: Any, on_text: Any) -> str:

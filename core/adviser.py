@@ -22,7 +22,7 @@ class Interview(BaseModel):
     questions: list[Annotated[str, Field(min_length=6, max_length=130)]] = Field(max_length=5)
 
 
-_INTERVIEW = """You advise a user who wants to find the best real offers on the web. Which questions would an experienced adviser ask before searching? At most 5, the most decisive first: hard limits (budget, size, area), what the result has to be near, what must be there and what would be a deal-breaker, and what counts most if not everything is possible. For a home also taxes at the place and the way to work, if they matter to the user. Ask one thing per question, in short spoken English. Leave out everything the request or ABOUT THE USER already says."""
+_INTERVIEW = """You advise a user who wants to find the best real offers on the web. Which questions would an experienced adviser really ask before searching? As many as the matter is worth and no more: [] if it is small, cheap or clear enough to just look, one or two if the answer changes what to look for, up to 5 only for big decisions such as a home or a car. The most decisive first: hard limits (budget, size, area), what the result has to be near, what must be there and what would be a deal-breaker, and what counts most if not everything is possible. For a home also taxes at the place and the way to work, if they matter to the user. Ask one thing per question, in short spoken English. Leave out everything the request or ABOUT THE USER already says."""
 
 
 def questions_for(vlm: VLMClient, goal: str, facts: str, cancelled: Callable[[], bool]) -> list[str]:

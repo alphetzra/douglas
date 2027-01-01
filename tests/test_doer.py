@@ -8,6 +8,8 @@ from typing import Any, get_args
 import pytest
 
 from core import doer, filework
+from core import design
+from core.understand import Tie, Wish
 from core.doer import Doer, Material, Move, Outcome, Tools, Verdict, WantedFile
 from core.filetext import text_of
 from core.skillbook import Trouble
@@ -23,17 +25,30 @@ class Muse:
     def __init__(self) -> None:
         self.wants, self.moves, self.texts, self.faults, self.seen, self.written = [WantedFile(kind="txt", place="desktop", name="")], [], [], [], [], []
 
+    invented: list[list[int]] = []
+    language = "English"
+
     def ask(self, form: type, system: str, user: str, stop: Callable[[], bool], think: bool = False) -> Any:
+        if form is Tie:
+            return Tie(leans_on="it", goes_on=True)
+        if form is Wish:
+            return Wish(request=user.split("THEY SAY: ")[1], perfect="", files=[], first="make", target="", does_everything=True)
         if form is Outcome:
             return Outcome(outcome="It is there", files=self.wants)
+        if form is doer.MadeUp:
+            return doer.MadeUp(language=self.language, unsaid=self.invented.pop(0) if self.invented else [])
         if form is Verdict:
             fault = self.faults.pop(0) if self.faults else ""
             return Verdict(good=not fault, missing=fault)
+        if form is design.SheetPlan:
+            return None  # without a design it becomes a quiet, plain file
         self.seen.append(user)
         self.offered = get_args(form.model_fields["tool"].annotation)  # type: ignore[attr-defined]
         return self.moves.pop(0) if self.moves else move("done")
 
-    def compose(self, system: str, user: str, stop: Callable[[], bool]) -> str:
+    def compose(self, system: str, user: str, stop: Callable[[], bool], images: Any = ()) -> str:
+        if system in (design._STYLE, design._SHEET_STYLE):
+            return ""  # without a design it becomes a quiet, plain file
         self.written.append(user)
         return self.texts.pop(0) if len(self.texts) > 1 else self.texts[0]
 
@@ -199,7 +214,7 @@ def test_every_kind_of_text_can_be_read_back(tmp_path: Path, kind: str) -> None:
 
 
 def test_formulas_cannot_reach_outside_the_table() -> None:
-    assert doer._formula("=B{r}*2") and not doer._formula("=[1]x!B{r}") and doer._formula("=B2-B3") and not doer._formula('=HYPERLINK("https://x/"&B{r})') and not doer._formula("=1+1")
+    assert doer._formula("=B{r}*2") and not doer._formula("=[1]x!B{r}") and doer._formula("=B2-B3") and not doer._formula('=HYPERLINK("https://x/"&B{r})') and not doer._formula("=1+1") and doer._formula("=SUMIFS(Entries!D:D,Entries!B:B,A{r})") and not doer._formula("=Other.xlsx!A1") and not doer._formula("=SUM(Entries!D2)")
 
 
 def test_only_sensible_steps_can_be_chosen(desk: Any) -> None:
@@ -261,3 +276,10 @@ def test_a_second_kind_lands_beside_the_first(desk: Any) -> None:
     assert (desk.desktop / "Summary.docx").is_file()
     desk.muse.moves = [move("write", name="Other", kind="docx", place="Documents")]
     assert desk.do("Write a Word file").files[0].parent.name == "Douglas"
+
+
+def test_what_nobody_said_and_a_wrong_language_are_corrected(desk: Any) -> None:
+    desk.muse.invented, desk.muse.texts = [[2]], ["Party at 2 pm. RSVP by 13 January.", "Party at 2 pm. RSVP by [date]."]
+    desk.muse.moves = [move("write", name="Invitation", kind="txt", place="desktop")]
+    desk.do("Write an invitation for a party at 2 pm and put it on my desktop")
+    assert "[date]" in (desk.desktop / "Invitation.txt").read_text("utf-8-sig") and "What nobody said" in desk.muse.written[1] and "at 2 pm" in desk.muse.written[1].split("stays complete")[1]

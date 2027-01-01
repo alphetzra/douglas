@@ -22,7 +22,7 @@ from pathlib import Path
 from typing import Any, Literal
 
 from PIL import Image
-from pydantic import BaseModel, ConfigDict, Field
+from pydantic import BaseModel, ConfigDict, Field, ValidationError
 
 import config
 from audio.duplex_voice import (
@@ -40,7 +40,7 @@ from core.build import jobs
 from core.build.coder import Coder
 from core.build.shelf import Job, Shelf, copy_files
 from core.control import CONTROL, HandsOn, intent_of
-from core import adviser, doer, feeling, helpers, filemind, filework, sums, lookup, mishaps, scout, skillask, skillbook, services, webdata
+from core import adviser, bestway, design, doer, feeling, helpers, inquiry, inspire, filemind, filework, sums, lookup, mishaps, scout, skillask, skillbook, services, webdata
 from core.away import STUDIED, AwayStudy, seconds_away
 from core.craft import (
     SEEN_PROMPT, Craft, Review, Seen, WorkPlan, assess, feedback, is_simple_shape, look_at, make_plan, plan_text, review,
@@ -59,6 +59,7 @@ from core.learner import KnowledgeStore, Learner
 from core.live_answer import LiveAnswer
 from core.loop_guard import LoopGuard
 from core.manuals import ChromeFetcher, ManualStore
+from core.understand import Understood, understand as understand_wish
 from core.videos import VideoWalker
 from core.walker import Walker
 from core.memory import EpisodicMemory, describe_step
@@ -73,7 +74,7 @@ from core.recent import Recent
 from core.reference import (
     Reference, article, fetch_reference, fit, likeness, mixed_strokes, paint_strokes, shows,
 )
-from core.report_table import save
+from core.report_table import save, sheets
 from core.research import plan_research, research
 from core.reminders import Reminders, announcement, listed, spoken_time, understand_reminder
 from core.route import route
@@ -87,7 +88,7 @@ from core.screen_som import (
 from core.shapes import colour_hex, colour_step, plan_shapes, shape_step
 from core.startup import SingleDouglas, start_model_server
 from core.talk import (
-    Conversation, Facts, fact_of, greeting, is_known, is_question, is_short_reply, may_mean_finds, names_in, needs_facts, picks_something, remark, same_words,
+    Conversation, Facts, fact_of, greeting, is_known, is_question, is_short_reply, may_mean_finds, names_in, picks_something, remark, same_words,
     sentences, speakable, topic_of, what_was_meant,
 )
 from core.vlm_client import (
@@ -96,13 +97,14 @@ from core.vlm_client import (
 )
 from core import shown
 from core.sheets import free_name
-from core.worddoc import write_document
 from core.writing import compose, take_order
 from ui.island import Look
 from ui.overlay import Overlay
 
 TaskResult = Literal["done", "aborted", "cancelled", "error", "step_limit", "stuck",
                      "previewed", "below_standard", "unchecked"]
+# These are said in so many words, so nobody has to think about what they mean.
+_SAID_PLAINLY = frozenset({"remind", "reminders", "unremind", "remember", "recall", "forget"})
 _STOP_PHRASES = frozenset({"stop", "cancel", "abort", "quit", "never mind", "nevermind",
                            "stop it", "cancel that", "forget it"})
 _WAKE = re.compile(
@@ -113,6 +115,10 @@ _WAKE = re.compile(
 _INTO_PROGRAM = re.compile(
     r"(?i)\b(?:here|in(?:to)? (?:this|the (?:open|current))|notepad|obsidian|e-?mail|mail|outlook|gmail|chat|"
     r"teams|whatsapp|field|note)\b")
+
+
+def _listed_words(words: Sequence[str]) -> str:
+    return " and ".join(f"“{word}”" for word in words)
 
 
 def _after_i_take(assumptions: str) -> str:
@@ -206,15 +212,10 @@ _OPENS = frozenset({".xlsx", ".docx", ".csv", ".txt", ".md", ".html", ".png", ".
 _THE_BOOK = re.compile(r"(?i)\bwhat (?:all )?can you do (?:in|on|with) (?:windows|my (?:pc|computer))|\b(?:book|list) of (?:your )?(?:windows )?skills|\bskill ?book\b|\byour windows skills")
 _AN_APP = re.compile(r"(?i)\b(?:program|app|application|tool|dashboard)\b")
 # A file or a text is wanted, whatever else the sentence is about.
-_MAKES = re.compile(r"(?i)\b(?:create|make|write|draft|compose|save|put|export|turn|convert|generate|prepare|note|summari[sz]e|translate|rewrite|give me|build)\b.*"
-                    r"\b(?:txt|text ?file|notepad|word|docx|document|excel|xlsx|spread ?sheet|workbook|table|csv|pdf|file|report|summary|letter|e-?mail|list|notes?|article|text|translation|plan|checklist|template)\b"
-                    r"|\b(?:txt|docx|xlsx|pdf|csv)\b")
 # Words that only something said, shown or done before can explain.
 _POINTS = re.compile(r"(?i)\b(?:it|its|that|this|these|those|them|they|here|same|again|instead|shorter|longer|also|too|another|more|less|ones?|above|before|previous|last|just|you|answer|results?|selected|open|current|now)\b")
 # A new file is meant, even if the sentence also has "here", "note" or "mail" in it.
 _A_FILE = re.compile(r"(?i)\b(?:txt|text ?files?|files?|docx|pdf|csv|xlsx|desktop|folder|word document|excel)\b")
-_USE_FINDS = re.compile(r"(?i)^\W*(?:please |can you |could you |now |yes |ok(?:ay)? |and )*(?:put|make|build|create|turn|save|export|write|convert|use|compare)\b.*"
-                        r"\b(?:spread ?sheet|excel|table|workbook|program|app|application|tool|dashboard|chart|file|list|report)\b")
 _A_PROGRAM = re.compile(r"(?i)\b(?:program|app|application|game|script|tool|calculator|spreadsheet|workbook|excel|"
                         r"csv|table|chart)\b")
 
@@ -440,6 +441,8 @@ class Agent:
         self._heard: tuple[str, float] = ("", 0.0)  # the last thing said, and how certain it was understood
         self._last_words = ""  # what the model said when it finished
         self._task = ""  # the request as it was understood
+        self._meant: Understood | None = None  # what the present request really is about
+        self._sensed: tuple[tuple[str, str], Understood] | None = None
         self._find_names: list[str] = []
         self._data: tuple[Path, float] | None = None  # what was last found on the web, as a file
         self.hush: Callable[[], None] = lambda: None
@@ -483,7 +486,7 @@ class Agent:
         if self.hand is None or self._dry_run or self._practising:
             return None
         if _THE_BOOK.search(goal):
-            path = write_document(skillbook.as_book(), documents_folder() / "What Douglas can do in Windows.docx")
+            path = self._document(skillbook.as_book(), documents_folder() / "What Douglas can do in Windows.docx", "a handbook of everything an assistant can do in Windows, to look things up")
             self._show_file(path)
             names = ", ".join(chapter.lower() for chapter in skillbook.CHAPTERS[:-1])
             return self._answer(f"I know {len(skillbook.BOOK)} skills for Windows, about {names}. I have written them all down for you: {path.name}, in Documents, Douglas.")
@@ -493,6 +496,10 @@ class Agent:
         steps = skillask.steps_for(self._vlm, goal, self._stopping, ", ".join(p.name for p in recent[:3]))
         if not steps or self._stopping():
             return None
+        if steps[0][0] in skillask._READING and self.talk is not None:  # "make it shorter" can be meant for the file itself
+            meant = self._sense(goal)
+            if meant is not None and (meant.first == "make" or meant.files):
+                return None
         before, self._reading = self._reading, True  # the user's hands are free meanwhile
         if steps[0][0] in skillask._READING:
             self.report("Reading", look="think")
@@ -615,7 +622,7 @@ class Agent:
         every, notes = self.helpers.all(process), self.knowledge.about(app)
         if not (commands or notes or every):
             return "aborted" if ABORT_EVENT.is_set() else "error"
-        page = write_document(helpers.as_page(app, commands, every, notes, studied.manual), free_name(documents_folder() / f"{jobs.safe_name(app)}, what Douglas has learned.docx"))
+        page = self._document(helpers.as_page(app, commands, every, notes, studied.manual), documents_folder() / f"{jobs.safe_name(app)}, what Douglas has learned.docx", f"a guide to {app} with commands, shortcuts and know-how, to look things up")
         self._products.append(page)
         text = (f"{'I stopped, but this stays. ' if self._stopping() else ''}I know {app} much better now. I read {len(commands)} menu commands and {studied.in_words()}, and made {len(notes)} notes. "
                 f"{len(proven)} of {tried} helper programs worked twice and are ready to use; the others I threw away. It took {round((time.monotonic() - began) / 60)} minutes. All of it is in {page.name}.")
@@ -1027,7 +1034,10 @@ class Agent:
             if self._last_job is not None and self.shelf is not None:
                 self.shelf.forget(self._last_job)
                 self._last_job = None
-        self._last_steps, self._app_name, self._at_once = [], "", False
+        self._last_steps, self._app_name, self._at_once, self._meant = [], "", False, None
+        self.recent.apart = False
+        if self.talk is not None:
+            self.talk.apart = False
         self._said, self._way, self._outcome, self._last_words = False, None, "", ""
         self._task = goal
         try:
@@ -1201,7 +1211,7 @@ class Agent:
         if self._stopping():
             return None
         if call is None:
-            return self._scout(goal)
+            return None
         with ChromeFetcher() as fetch:
             source = services.Services(fetch, lambda q: self._ask_first(q, config.ANSWER_TIMEOUT_S))
             if call.service == "none" or not source.may(call.service):
@@ -1259,7 +1269,7 @@ class Agent:
 
     def _gather(self, goal: str, known: str = "") -> tuple[webdata.WebOrder, Any] | None:
         """Goes through websites in a visible guest window and brings back a checked table."""
-        order = webdata.plan(self._vlm, goal, known, self._stopping) if config.ALLOW_WEB_LEARNING else None
+        order = webdata.plan(self._vlm, goal, known, self._stopping) if config.ALLOW_WEB_LEARNING and self._may_go_online(goal) else None
         if order is None:
             return None
         self.report("I open the websites in a separate Chrome window and read them. Please leave that window alone.")
@@ -1276,25 +1286,37 @@ class Agent:
         finally:
             self._reading = before
 
+    def _may_go_online(self, text: str) -> bool:
+        """Names and numbers that only stand in the user's files are shown to them before they go into a search."""
+        if self.talk is None:
+            return True
+        secret = self.talk.only_in_files(text, self._meant.said if self._meant is not None else text)
+        return not secret or skillbook._yes(self._ask_first(f"I would look this up on the web: {text} But {_listed_words(secret[:3])} comes from your files. Is that fine?", config.ANSWER_TIMEOUT_S))
+
     def _find_out(self, goal: str) -> TaskResult:
         """Find it on the web and tell the answer, instead of only showing a page of results."""
         assert self.talk is not None
+        if not self._may_go_online(goal):
+            return "aborted" if ABORT_EVENT.is_set() else self._answer("Then I leave it. Nothing went online.")
         served = self._ask_service(goal)
         if served is not None:
             return served
         self.report("Let me look.", aloud=True)
+        wants = self._meant.perfect if self._meant is not None and self._meant.request == goal else ""
+        if self.talk.only_in_files(wants):
+            wants = ""
         try:
             with ChromeFetcher() as fetch:
-                found = lookup.look_up(self._vlm, goal, self.talk.context(for_web=True), self._search_all, fetch, self._stopping, self.report,
-                                       self._visit_all)
+                found = inquiry.inquire(self._vlm, goal, wants, self._search_all, fetch, self._stopping, self.report, self._visit_all)
         except BrowserUnavailable as error:
             return self._answer(f"I could not search: {error}")
         if self._stopping():
             return "aborted" if ABORT_EVENT.is_set() else "cancelled"
-        if isinstance(found, lookup.Compare):
-            done = self._collect(f"{found.question} (in the user's words: {goal})", None)
-            return done if done is not None else "cancelled"
         self.talk.add("user", goal)
+        if found is None or found.said.startswith("I looked, but"):  # perhaps a public data service knows it
+            scouted = self._scout(goal)
+            if scouted is not None:
+                return scouted
         if found is None:
             return self._answer("I could not read anything about that. Maybe there is no internet, or Chrome did not open.")
         return self._tell_finds(found)
@@ -1348,58 +1370,16 @@ class Agent:
             about = adviser.about_watches(goal, self.watches.all())
             if about is not None:
                 return goal, self._about_watches(about, goal)
-        if self.builder is not None and _USE_FINDS.match(goal) and "found on the web, in" in (self._with_finds(goal) or ""):
-            plain = self._plain_table(goal)
-            if plain is not None:
-                return goal, plain
-            if whole:
-                return goal, self._do(goal)
-            done = self._build(goal, jobs.Way(way="job", ask=""))
-            if done is not None:
-                self._said = False
-                return goal, done
+        goal, done = self._make_sense(goal)
+        if done is not None:
+            return goal, done
         topic = topic_of(goal)
-        if self._finds and topic in ("unsure", "talk") and may_mean_finds(goal):
-            known = is_known(self._vlm, goal, self._finds, self._stopping)
-            if self._stopping():
-                return goal, "aborted" if ABORT_EVENT.is_set() else "cancelled"
-            return goal, self._chat(goal) if known else self._look_up(goal)
+        if self._meant is not None or topic not in _SAID_PLAINLY:
+            return goal, None  # something to be done in a program
         if whole and topic == "remind" and _A_FILE.search(goal) and re.search(r"(?i)\b(?:and|then) (?:also )?(?:put|create|make|write|save)\b", goal):
             return goal, self._do(goal)  # a reminder and a file
-        if whole and topic in ("unsure", "task", "talk") and _MAKES.search(goal) and (_A_FILE.search(goal) or not _INTO_PROGRAM.search(goal)):
-            self._way = jobs.way_of(self._vlm, self.recent.explained(goal), self._stopping, self._just_made())
-            if self._way is not None and self._way.way in ("job", "web", "answer") and not self._stopping():
-                return goal, self._do(goal)
-        if topic == "unsure":
-            self._way = jobs.way_of(self._vlm, self.recent.explained(goal), self._stopping, self._just_made())
-            if self._way is not None and self._way.way == "answer" and needs_facts(goal):
-                self._way = self._way.model_copy(update={"way": "web"})  # never from memory
-            if self._way is not None and self._way.way == "web" and not _WANTS_PAGE.search(goal):
-                order = understand(self._vlm, goal, self._stopping) if self.learner is not None else None
-                if order is None or not order.kind.startswith("table"):
-                    return goal, self._look_up(goal)
-            if whole and self._way is not None and self._way.way == "job":
-                return goal, self._do(goal)
-            if self._way is None or self._way.way != "answer":
-                return goal, None
-            topic = "talk"
-        if topic == "task":
-            return goal, None
-        if topic in ("talk", "recall"):
-            result = self._chat(goal)
-            if self.talk.needs_web and result == "done":
-                self._said = False
-                return goal, self._look_up(goal)
-            if self.talk.promised and result == "done":  # it wanted to act, so let it really act
-                wanted = self.talk.as_request(self._vlm, goal, self._stopping)
-                if wanted is not None:
-                    print(f"[douglas] That means: {wanted}", flush=True)
-                    self._said = False
-                    self._way = jobs.way_of(self._vlm, wanted, self._stopping, self._just_made())
-                    if self._way is not None and self._way.way != "answer":
-                        return wanted, None
-                return goal, self._answer("Tell me exactly what I should do, and I will do it.")
-            return goal, result
+        if topic == "recall":
+            return goal, self._chat(goal)
         self.talk.add("user", goal)
         now = self.reminders.now()
         if topic == "remind":
@@ -1436,6 +1416,65 @@ class Agent:
             return goal, self._answer("I have nothing noted about that.")
         self.talk.facts.remove(gone_facts)
         return goal, self._answer(f"Forgotten: {'; '.join(f.strip('- ') for f in gone_facts[:3])}.")
+
+    def _sense(self, goal: str) -> Understood | None:
+        """What they mean, thought about once for each sentence."""
+        assert self.talk is not None
+        said = self.talk.said()
+        if self._sensed is None or self._sensed[0] != (goal, said):
+            meant = understand_wish(self._vlm, goal, said, self._stopping)
+            if meant is None:
+                return None
+            self._sensed = (goal, said), meant
+        return self._sensed[1]
+
+    def _make_sense(self, goal: str) -> tuple[str, TaskResult | None]:
+        """First of all: what do they mean, and does it go on with what was before? Then it is known what kind of help that is."""
+        assert self.talk is not None
+        if topic_of(goal) in _SAID_PLAINLY:
+            return goal, None
+        meant = self._sense(goal)
+        if meant is None:
+            return goal, None if not self._stopping() else "aborted" if ABORT_EVENT.is_set() else "cancelled"
+        self._meant, self._task = meant, meant.request
+        self.talk.apart = self.recent.apart = not meant.goes_on
+        print(f"[douglas] {'goes on' if meant.goes_on else 'a new subject'}: {privacy_guard.scrub(meant.request)}\n[douglas] perfect would be: {privacy_guard.scrub(meant.perfect)}\n"
+              f"[douglas] first: {meant.first}{', and that is all' if meant.does_everything else ''}", flush=True)
+        if self._finds and meant.goes_on and may_mean_finds(goal) and meant.first in ("talk", "web") and is_known(self._vlm, meant.request, self._finds, self._stopping):
+            return goal, self._chat(goal)
+        if meant.does_everything and meant.first == "talk":
+            result = self._chat(goal)
+            if result != "done" or not (self.talk.needs_web or self.talk.promised):
+                return goal, result
+            self._said = False  # it wanted to look or to act, so let it really do that
+            wanted = self.talk.as_request(self._vlm, goal, self._stopping) if self.talk.promised and not self.talk.needs_web else meant.request
+            if wanted is None:
+                return goal, self._answer("Tell me exactly what I should do, and I will do it.")
+            meant = self._meant = Understood(wanted, meant.perfect, "web" if self.talk.needs_web else "make", meant.goes_on, wanted)
+        if meant.does_everything and meant.first == "screen" or not self._can_make and not (meant.does_everything and meant.first == "offers"):
+            self._way = jobs.Way(way="screen" if meant.first == "screen" else "job", ask="")
+            if meant.first == "web" and config.ALLOW_WEB_LEARNING:
+                return meant.request, self._look_up(meant.request)
+            return meant.request, None
+        if meant.does_everything and config.ALLOW_WEB_LEARNING:
+            if meant.first == "web":  # the usual question: one good answer, and the finds on the island
+                return meant.request, self._look_up(meant.request)
+            if meant.first == "offers":
+                wished = self._wishes(meant.request)
+                if wished is None:
+                    return meant.request, "aborted" if ABORT_EVENT.is_set() else "cancelled"
+                try:
+                    done = self._collect(wished, None)
+                except (ValidationError, VLMError) as error:  # one odd website must not be the end of it
+                    mishaps.note(error, "comparing offers")
+                    done = None
+                return meant.request, done if done is not None or self._stopping() else self._look_up(meant.request)
+        return meant.request, self._do(meant.request)
+
+    @property
+    def _can_make(self) -> bool:
+        """Able to do a request from its beginning to its end."""
+        return self.hand is not None and self.hand.mind is not None
 
     def _chat(self, said: str) -> TaskResult:
         """An answer in Douglas's own words, spoken while it is still being written."""
@@ -1664,7 +1703,7 @@ class Agent:
                 built = self._build(goal, way)
                 if built is not None:
                     return built
-        if self.learner is not None and picture is None and not self._dry_run:
+        if self.learner is not None and picture is None and not self._dry_run and self._meant is None:
             order = understand(self._vlm, goal, self._stopping)
             if order is not None and not self._stopping():
                 done = (self._collect(self.recent.explained(goal), order)
@@ -2352,7 +2391,7 @@ class Agent:
         self._data = webdata.as_file(found, config.WORKSPACE_DIR / "found"), time.monotonic()
         if self.talk is not None:
             return self._advise(found, goal)
-        path = save(found, documents_folder())
+        path = self._save_finds(found, goal)
         good = sum(item.fit == "high" for item in found.items)
         self._summary = (f"I found {len(found.items)} on {len(found.sites)} sites, {good} of them exactly "
                          f"what you asked for. It is in Documents, Douglas: {path.name}.")
@@ -2408,15 +2447,14 @@ class Agent:
             for way in ways:
                 done.add(way)
                 if way == "spreadsheet":
-                    path = save(found, documents_folder())
+                    path = self._save_finds(found, wishes)
                     self.report(f"The spreadsheet is in Documents, Douglas: {path.name}.", aloud=True, look="done")
                     self._show_file(path)
                 elif way == "program":
                     self._build_with_data(answer if answer != "program" else wishes, found.order.title)
                 elif way == "report":
                     name = jobs.safe_name(found.order.title)
-                    path = write_document(adviser.report_text(found, wishes, self.reminders.now() if self.reminders else datetime.now()),
-                                          documents_folder() / f"{name}.docx")
+                    path = self._document(adviser.report_text(found, wishes, self.reminders.now() if self.reminders else datetime.now()), documents_folder() / f"{name}.docx", f"a report on what was found for: {wishes}")
                     self.report(f"The report is in Documents, Douglas: {path.name}.", aloud=True, look="done")
                     self._show_file(path)
                 elif way == "tell":
@@ -2457,7 +2495,8 @@ class Agent:
                 or not re.match(r"(?i)^\W*(?:please |can you |could you |now |yes )*(?:put|make|turn|save|export|write|convert)\b.{0,30}"
                                 r"\b(?:spread ?sheet|excel(?: file| table)?|table|workbook)(?: (?:please|for me|with (?:it|that|this|them|these)|of (?:it|that|this|them|these)))*\W*$", goal)):
             return None
-        path = webdata.workbook(self._data[0], documents_folder())
+        data, folder = self._data[0], documents_folder()
+        path = self._designed_book(data.stem, [webdata.sheet(data)], goal, lambda: webdata.workbook(data, folder))
         self._summary = f"It is in Documents, Douglas: {path.name}."
         self._last_steps = [f"made {path.name}"]
         self._show_file(path)
@@ -2509,7 +2548,7 @@ class Agent:
         if not items:
             return ""
         found.items = items
-        path = save(found, documents_folder())
+        path = save(found, documents_folder())  # done while nobody is there: nothing may open on the screen
         return f"{adviser.news(watch, items)} The links are in Documents, Douglas: {path.name}."
 
     def watch_when_away(self, away: Callable[[], float] = seconds_away) -> None:
@@ -2540,12 +2579,13 @@ class Agent:
         alone = re.sub(r"(?i)\b(?:and|then|,) (?:then )?(?:please )?(?:save|put|open|send|store|print|show|name|call|write) (?:it|them|this|that)\b", " ", goal)
         given = [m for m in self._given_known if m.text] if self._about_given else []
         refers = bool(given) or _POINTS.search(alone) is not None
+        before = refers if self._meant is None else self._meant.goes_on  # what was said and made before only counts if it is meant
         self._reading = True  # neither mouse nor keyboard are needed, except inside a program
         self.report("Let me think", look="think")
         try:
             worker = doer.Doer(self._vlm, self._tools(), self._stopping, lambda text: self.report(text, look="work"))
             done = worker.do(
-                goal, "" if not refers else self.talk.context() if self.talk is not None else self.recent.explained(goal), [*given, *self._known_already()] if refers else [], self._in_sight() if refers else "")
+                goal, "" if not before else self.talk.context() if self.talk is not None else self.recent.explained(goal), [*given, *(self._known_already() if before or given and refers else [])], self._in_sight() if refers else "", self._meant)
         finally:
             self._reading = before
         if done.stopped:
@@ -2560,9 +2600,20 @@ class Agent:
         if self.talk is not None:
             self.talk.add("user", goal, private=True)
             self.talk.add("assistant", done.said if done.files or not done.said.startswith("I did not get it done") else "That did not work.", private=True)
-        self._speak(done.said)
+        aloud = [line for line in done.said.split("\n") if not line.startswith("•")]  # a list is easier to read than to hear
+        self._speak(" ".join(aloud or [line.lstrip("• ") for line in done.said.split("\n")][:3]))
         self.report(done.said, look="say")
         return "done"
+
+    def _tell_result(self, points: str, materials: list[doer.Material]) -> str:
+        """The answer to a request that needed several steps, in spoken words and only from what was found."""
+        room = 22_000 // max(1, len(materials))
+        about = "\n\n".join(f"{m.title}:\n{m.text if len(m.text) <= room else filemind._best_parts(m.text, self._task, room)}" for m in materials)
+        perfect = self._meant.perfect if self._meant is not None else ""
+        said = self._vlm.converse([{"role": "system", "content": _TELL.format(name=config.ASSISTANT_NAME, now=f"{datetime.now():%A, %d %B %Y, %H:%M}")},
+                                   {"role": "user", "content": f"{about}\n\nTHE QUESTION: {self._task}\nPERFECT WOULD BE: {perfect}\nYOU FOUND OUT: {points}\n(Give them what you found, and decide. Several things worth choosing from: each on its own line, \"• name: what speaks for it\", at most 6. If something only they know would change your advice, end with one short question about it, never begin with it.)"}], self._stopping, lambda piece: None) or points
+        lines = [("• " if line.strip().startswith("•") else "") + privacy_guard.scrub(speakable(line)) for line in said.split("\n") if speakable(line)]
+        return "\n".join(re.sub(r"^(• [^:\t]{2,70}): ", r"\1\t", line) for line in lines)
 
     def _known_already(self) -> list[doer.Material]:
         """What was found or made a moment ago needs not be found again."""
@@ -2613,6 +2664,8 @@ class Agent:
             elif place.strip():
                 hits = mind.select(wish, skillbook._where(hand, place), self._stopping, hand.say)
             else:
+                hits = []
+            if not hits and kind is None or not place.strip():  # the place may be where the result shall go, and not where they are
                 hits = [h for h in mind.find(f"all {wish}", [], self._stopping, hand.say, 24) if h.sure]
             if not hits:
                 unsure = [] if place.strip() else [h for h in mind.find(wish, [], self._stopping, hand.say) if not h.sure][:5]
@@ -2623,6 +2676,8 @@ class Agent:
         def find(wish: str, place: str) -> tuple[str, doer.Material | None]:
             skillbook._may_read(hand)
             hits = mind.find(wish, [skillbook._where(hand, place)] if place.strip() else [], self._stopping, hand.say)
+            if place.strip() and not any(h.sure for h in hits):
+                hits = mind.find(wish, [], self._stopping, hand.say) or hits
             sure = [h.path for h in hits if h.sure]
             if len(sure) == 1:
                 hand.reading, self._read_at = sure, time.monotonic()
@@ -2637,9 +2692,11 @@ class Agent:
         def web(question: str) -> str:
             if not config.ALLOW_WEB_LEARNING:
                 raise skillbook.Trouble("The web is switched off")
+            if not self._may_go_online(question):
+                raise skillbook.Trouble("The user does not want that to go online. Do without it")
             with ChromeFetcher() as fetch:
-                found = lookup.look_up(self._vlm, question, "", self._search_all, fetch, self._stopping, self.report, None)
-            if not isinstance(found, lookup.Looked):
+                found = inquiry.inquire(self._vlm, question, "", self._search_all, fetch, self._stopping, self.report)
+            if found is None:
                 raise skillbook.Trouble("The web gave nothing for that")
             named = "\n".join(f"{i}. {o.name}{': ' + o.facts if o.facts else ''}" for i, o in enumerate(found.options, 1))
             return f"THE ANSWER: {found.said}\n{named}\n\nWHAT THE PAGES SAY, with more details:\n{found.text[:13_000]}"
@@ -2659,7 +2716,7 @@ class Agent:
                 try:  # a question to a database is answered in seconds
                     worked = sums.work_out(self._vlm, task, files, self._stopping)
                     path = filework.free(Path(place) / f"{jobs.safe_name(name)}.{kind}")
-                    sums.save(worked, path)
+                    sums.save(worked, path, self._vlm, task, self._stopping, self.report, self._best_examples)
                     return [path], ("" if worked.sure else f"NOT CERTAIN (the user is told, do not repeat it): {worked.notes[0]}. ") + sums.in_words(worked)
                 except sums.NoSum as error:
                     print(f"[douglas] not by a query: {privacy_guard.scrub(str(error))[:120]}", flush=True)
@@ -2740,7 +2797,7 @@ class Agent:
             if path.is_file() and path.suffix.lower() in _OPENS:
                 self._show_file(path)
         return doer.Tools(read, gather, find, listed, web, offers, calculate, app, windows, program, remind,
-                          lambda question: self._ask_first(question, config.ANSWER_TIMEOUT_S), place, lambda what, back: hand.back.append((what, back)), show, self._handed_over)
+                          lambda question: self._ask_first(question, config.ANSWER_TIMEOUT_S), place, lambda what, back: hand.back.append((what, back)), show, self._handed_over, self._tell_result, self._best_way, self._best_examples)
 
     def _build(self, goal: str, way: jobs.Way, data: Path | None = None, app: bool = False) -> TaskResult | None:
         """Finished files or a small program. None if another way suits the request better. ``data`` becomes part of a program."""
@@ -2881,10 +2938,19 @@ class Agent:
 
         def say(text: str) -> None:
             self.report(f"{text} ...", look="think" if text.startswith("Writ") else "work")
-
+        plan = ""
+        if is_program and changes is None:
+            how = self._best_way(task)
+            seen = self._best_examples(f"{task} (a program with a window, as it looks in use)")
+            say("Designing the program")
+            plan = self._vlm.compose(workshop.BRIEF, f"{inspire.parts_of(seen)}{f'HOW THE BEST OF THIS KIND WORK:{chr(10)}{how}{chr(10)}{chr(10)}' if how else ''}THE USER WANTS: {task}", self._stopping, images=inspire.same_pictures(seen)) or "" if seen.notes else ""
+            task += f"\n\nHOW THE BEST PROGRAMS OF THIS KIND DO IT (advice; take the ideas that fit one small program without internet):\n{how}" if how else ""
         for _ in range(4):
-            result = (workshop.build_program if is_program else workshop.build)(
-                shop, self.builder, task, self._stopping, say, earlier=earlier)
+            if is_program:
+                result = workshop.build_program(shop, self.builder, task, self._stopping, say, earlier=earlier, plan=plan,
+                                                look=lambda seen: design.judged(self._vlm, seen, task, "program window at its start", self._stopping))
+            else:
+                result = workshop.build(shop, self.builder, task, self._stopping, say, earlier=earlier)
             if result is not None or ABORT_EVENT.is_set():
                 return result
             INTERRUPT_EVENT.clear()
@@ -2944,6 +3010,54 @@ class Agent:
             return research(self._vlm, plan, pages, fetch, self._stopping, self.report,
                             lambda: CONTROL.wait(self._stopping), self._search_all)
 
+    def _best_way(self, work: str) -> str:
+        """How the best do this kind of work: remembered, or found out and compared on the web. Only the kind of work goes online."""
+        if self.knowledge is None:
+            return ""
+        store = bestway.CraftStore(self.knowledge._path)
+        if not config.ALLOW_WEB_LEARNING or self.learner is None:
+            return bestway.best_way(self._vlm, work, store, None, None, self._stopping) if store.kinds() else ""
+        try:
+            with ChromeFetcher() as fetch:
+                return bestway.best_way(self._vlm, work, store, self._search_all, fetch, self._stopping, self.report)
+        except BrowserUnavailable:
+            return ""
+
+    def _document(self, text: str, path: Path, purpose: str) -> Path:
+        """A Word document that Douglas designs for what it is."""
+        path = free_name(path)
+        look = design.designed(self._vlm, purpose, text, self._stopping, self.report, self._best_examples)
+        design.to_word(text, look or design.quiet(), path)
+        return path
+
+    def _save_finds(self, found: Any, purpose: str) -> Path:
+        return self._designed_book(found.order.title, sheets(found), f"offers found on the web to compare: {purpose}", lambda: save(found, documents_folder()))
+
+    def _designed_book(self, title: str, parts: Sequence[design.Sheet], purpose: str, plain: Callable[[], Path]) -> Path:
+        """A workbook that Douglas designs; the plain one if that does not work out."""
+        path = free_name(documents_folder() / f"{jobs.safe_name(title) or 'Research'}.xlsx")
+        path.parent.mkdir(parents=True, exist_ok=True)
+        try:
+            if design.save_tables(self._vlm, path, parts, purpose, self._stopping, self.report, self._best_examples):
+                return path
+        except (ValueError, TypeError, KeyError) as error:
+            mishaps.note(error, "designing a workbook")
+        return plain()
+
+    def _best_examples(self, purpose: str) -> inspire.Examples:
+        """Pictures of the best real examples, seen in a guest window. Only the kind of thing goes online."""
+        if self.knowledge is None:
+            return inspire.Examples()
+        online = config.ALLOW_WEB_LEARNING and self.learner is not None
+
+        def pictures(words: str) -> Any:
+            try:
+                with GuestBrowser(self._desktop, self._stopping) as browser:  # type: ignore[arg-type]
+                    return browser.pictures(words)
+            except BrowserUnavailable:
+                return None
+        return inspire.look_around(self._vlm, purpose, bestway.CraftStore(self.knowledge._path), pictures if online else None, self._stopping, self.report)
+
     def _search_all(self, words: Sequence[str]) -> list[Page]:
         try:
             with GuestBrowser(self._desktop, self._stopping) as browser:  # type: ignore[arg-type]
@@ -2978,7 +3092,7 @@ class Agent:
             return self._insert(goal, text)
         name = re.sub(r'[<>:"/\\|?*]', " ", re.sub(r"(?i)^\W*(?:please |open word and |write |draft |me |an? "
                                                    r"|the )+", "", goal))[:50].strip() or "Text"
-        path = write_document(text, documents_folder() / f"{name[:1].upper()}{name[1:]}.docx")
+        path = self._document(text, documents_folder() / f"{name[:1].upper()}{name[1:]}.docx", goal)
         self._summary = f"Your text is in Documents, Douglas: {path.name}." + (
             f" Please check this: {serious[0]}." if serious else "")
         self._show_file(path)
@@ -3568,6 +3682,7 @@ def main() -> int:
     if args.forget:
         count = KnowledgeStore().forget(args.forget)
         count += ManualStore().forget(KnowledgeStore.key(args.forget))
+        count += bestway.CraftStore().forget(args.forget)
         count += ProcedureStore().forget(KnowledgeStore().process_of(args.forget))
         count += helpers.HelperStore().forget(KnowledgeStore().process_of(args.forget))
         count += AppMaps().forget(KnowledgeStore.key(args.forget).replace(" ", ""))

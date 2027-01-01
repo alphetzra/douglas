@@ -420,6 +420,30 @@ Click the island or press Ctrl+Space and just talk. Douglas answers aloud and yo
 - **Voice**: "use a female voice", "change your voice", "use Lewis as your voice".
 - Switches in `config.py`: `TALK`, `REMARKS` (its own thoughts after finished work), `SPEAK_WHEN_CLOSED`.
 
+## How it understands a request
+
+There are no kinds of requests. Before anything else Douglas asks itself two things: does this go on with what was said before, or is it
+something new? And what would a perfect result be for you? If it is something new, the old conversation is put aside, so an anime theme from
+before never gets into a later search. Then it takes a first step, looks at what came of it and decides again, until you have what you need.
+
+- **Questions about the world:** it thinks who really knows this, searches there, reads, weighs the sources against each other, and stops when it
+  knows enough, after 50 seconds at the latest. Only names and numbers that it really read are said.
+- **Small orders** such as "remind me at 5" or "mute the sound" are done at once, without thinking about them first.
+
+## How it makes things beautiful and good
+
+- **The best way first.** For work that gets better by it, such as programs, plans or texts that have to convince, Douglas looks up how the
+  best people do it, weighs the ways against each other and takes the strongest, not the official or usual one. It remembers this for five months.
+  `python main.py --forget "focus timer program"` forgets one. Small things such as a note are just done.
+- **Looking at real examples.** Before it designs a document, a table or a program, it opens a picture search in a guest window and looks at the
+  best ones. It decides itself which words to search, how often it looks and what is worth taking from each. Pictures are never saved or copied.
+- **No templates.** Douglas writes the whole design itself: letters, colours, areas, columns, lines, spaces. Code only draws it, as a real Word, Excel or
+  PDF file, and measures that every line can be read.
+- **It looks at its own work** as a picture and improves it, before you see it.
+- **Nothing made up.** Every sentence is compared with what you said. What you did not say is taken out or becomes a gap such as [date].
+- **Time:** about 35 to 60 seconds for a designed document or workbook, four to six minutes for a program. Plain text files take a few seconds.
+- Without internet it works from what it has seen before, or from its own ideas.
+
 ## Making files and doing things with several steps
 
 Say what you want in the end. Douglas works like a person would: it thinks what shall exist, takes a step, looks at what came of
@@ -452,7 +476,7 @@ Just say what you want. You do not have to choose a mode. Examples:
 - "Build a small app that converts miles to kilometres"
 
 What happens: Douglas decides within a second whether this is something to build. Muse
-then writes a program for it. The program runs shut in, on **copies** of your files. Code checks the
+designs it and then writes a program for it. The program runs shut in, on **copies** of your files. Code checks the
 result, and a second, independently written program must come to the same figures. If they disagree, one more is written,
 and Douglas tells you when it is not sure. Words are never compared, only figures. Programs with a window are tested by pressing every button.
 

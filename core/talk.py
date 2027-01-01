@@ -310,6 +310,7 @@ class Conversation:
         self._turns: deque[Turn] = deque(maxlen=config.TALK_TURNS)
         self.promised = False  # the last answer wanted to do something, which talking cannot
         self.needs_web = False  # the last answer needed fresh information
+        self.apart = False  # the present request stands on its own, so nothing from before is told to anybody
 
     def turns(self) -> list[Turn]:
         now = time.monotonic()
@@ -330,8 +331,19 @@ class Conversation:
 
     def context(self, for_web: bool = False) -> str:
         """What a request may refer to. ``for_web`` leaves out everything that came from the user's files."""
-        said = "\n".join(f"{turn.who.upper()}: {turn.text[:300]}" for turn in self.turns()[-6:] if not (for_web and turn.private))
+        said = "" if self.apart else self.said(for_web)
         return f"ABOUT THE USER: {self.facts.text() or 'nothing'}\nSAID BEFORE:\n{said or 'nothing'}"
+
+    def said(self, for_web: bool = False) -> str:
+        """The last words of both, newest last."""
+        return "\n".join(f"{turn.who.upper()}: {turn.text[:300]}" for turn in self.turns()[-6:] if not (for_web and turn.private))
+
+    def only_in_files(self, text: str, said_now: str = "") -> list[str]:
+        """Names and numbers in a text that are known from the user's files alone. They must not go online unseen."""
+        private = " ".join(turn.text for turn in self.turns() if turn.private)
+        open_ = f"{said_now} {self.facts.text()} " + " ".join(turn.text for turn in self.turns() if not turn.private)
+        words = dict.fromkeys(re.findall(r"\b[A-ZÄÖÜ][\w-]{2,}|\d[\d'’.,]*\d|\d{3,}", text[:1] + text[1:]))
+        return [word for word in words if re.search(rf"(?<!\w){re.escape(word)}(?!\w)", private) and not re.search(rf"(?i)(?<!\w){re.escape(word)}(?!\w)", open_)]
 
     def as_request(self, vlm: VLMClient, reply: str, cancelled: Callable[[], bool]) -> str | None:
         """What a short "yes" stands for, or None if it is only part of the talk."""

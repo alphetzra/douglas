@@ -99,7 +99,7 @@ def test_source_contains_only_loopback_urls_and_no_unsafe_calls() -> None:
         for host in re.findall(r"https?://([^/\s\"':{]+)", source):
             # These pages are only ever handed to Chrome, never opened by Douglas.
             allowed = {"127.0.0.1"} | ({"duckduckgo.com", "en.wikipedia.org"} if path.name == "config.py" else set())
-            if path.name in ("sheets.py", "worddoc.py", "office.py", "likeword.py"):
+            if path.name in ("sheets.py", "worddoc.py", "office.py", "likeword.py", "design.py"):
                 allowed.add("schemas.openxmlformats.org")  # names inside Office files, no address
             if path.name == "services.py":  # the four data services, also only asked by Chrome
                 allowed |= {"api.frankfurter.dev", "geocoding-api.open-meteo.com", "api.open-meteo.com", "transport.opendata.ch", "overpass.osm.ch"}

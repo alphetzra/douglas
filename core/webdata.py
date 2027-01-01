@@ -494,7 +494,7 @@ def complete(vlm: VLMClient, order: WebOrder, items: Sequence[Item], browser: Br
                         f"for each of these, in this order: {', '.join(w.name for w in lacking)}. Exactly as written there, prices with their "
                         'currency, "" if the page does not say it. Never guess.', f"THE THING: {name}\nPAGE: {part}", stop)
         found = None if reply is None else checked(
-            order.model_copy(update={"columns": [order.columns[0], *lacking]}), Row(link=0, values=[name, *reply.values]), part, sheet)
+            order.model_copy(update={"columns": [order.columns[0], *lacking]}), Row(link=0, values=[name[:160], *(value[:160] for value in reply.values)]), part, sheet)
         if found is not None:
             item.values |= {k: v for k, v in found.values.items() if k != order.columns[0].name}
             item.facts |= found.facts
@@ -563,6 +563,18 @@ def spoken(found: Findings) -> str:
     if found.refused:
         text += f" {' and '.join(found.refused[:3])} did not let me in."
     return text
+
+
+def sheet(data: Path) -> Any:
+    """The data as a plain table, for a design of its own."""
+    from core.design import Sheet
+    with data.open(encoding="utf-8-sig", newline="") as file:
+        head, *rows = list(csv.reader(file)) or [[]]
+
+    def value(cell: str) -> Any:
+        return (float(cell) if "." in cell else int(cell)) if re.fullmatch(r"-?\d{1,15}(?:\.\d+)?", cell) else cell.removeprefix("'")
+    table = [[value(cell) for cell in (row + [""] * len(head))[:len(head)]] for row in rows]
+    return Sheet(data.stem, [name[:40] or f"Column {i}" for i, name in enumerate(head, 1)], table, table)
 
 
 def workbook(data: Path, folder: Path) -> Path:

@@ -1,5 +1,6 @@
 """Starts app.py shut in, presses every button once and reports the first errors. Dialogs answer themselves."""
 
+import os
 import runpy
 import sys
 import time
@@ -27,6 +28,50 @@ def everything(widget: "tk.Misc"):  # type: ignore[no-untyped-def]
         yield from everything(child)
 
 
+def cut_off(root: "tk.Tk") -> list[str]:
+    """Words that do not fit where they stand, measured and not guessed."""
+    found = []
+    places: list[tuple[str, int, int, int, int]] = []
+    right, low = root.winfo_rootx() + root.winfo_width(), root.winfo_rooty() + root.winfo_height()
+    for widget in everything(root):
+        try:
+            if widget.winfo_toplevel() is not root or not widget.winfo_ismapped() or widget.winfo_height() < 2:
+                continue
+            kind = widget.winfo_class()
+            if kind == "Canvas":
+                if str(widget.cget("scrollregion")):  # type: ignore[attr-defined]
+                    continue
+                for item in widget.find_all():  # type: ignore[attr-defined]
+                    if widget.type(item) == "text" and widget.itemcget(item, "text").strip() and (box := widget.bbox(item)):  # type: ignore[attr-defined]
+                        if box[0] < -2 or box[1] < -2 or box[2] > widget.winfo_width() + 2 or box[3] > widget.winfo_height() + 2:
+                            found.append(f'"{widget.itemcget(item, "text")[:40]}" is cut off in its drawing area')  # type: ignore[attr-defined]
+                        x, y = widget.winfo_rootx(), widget.winfo_rooty()
+                        places.append((widget.itemcget(item, "text")[:40], x + box[0], y + box[1], x + box[2], y + box[3]))  # type: ignore[attr-defined]
+                continue
+            if kind not in ("Label", "TLabel", "Button", "TButton", "Checkbutton", "TCheckbutton", "Radiobutton", "TRadiobutton", "Entry", "TEntry"):
+                continue
+            words = str(widget.cget("text"))[:40] if "ntry" not in kind else "an input field"
+            inside, parent = False, widget.master
+            while parent is not None and parent is not root:  # what scrolls may be longer than its window
+                inside = inside or parent.winfo_class() == "Canvas"
+                parent = parent.master
+            if not words.strip() or inside:
+                continue
+            x, y = widget.winfo_rootx(), widget.winfo_rooty()
+            places.append((words, x, y, x + widget.winfo_width(), y + widget.winfo_height()))
+            if widget.winfo_reqheight() > widget.winfo_height() + 3 or "ntry" not in kind and widget.winfo_reqwidth() > widget.winfo_width() + 3:
+                found.append(f'"{words}" needs {widget.winfo_reqwidth()} x {widget.winfo_reqheight()} and gets {widget.winfo_width()} x {widget.winfo_height()}, so it is cut off')
+            elif widget.winfo_rootx() + widget.winfo_width() > right + 3 or widget.winfo_rooty() + widget.winfo_height() > low + 3:
+                found.append(f'"{words}" runs over the edge of the window')
+        except (tk.TclError, AttributeError):
+            continue
+    for i, one in enumerate(places):
+        for other in places[i + 1:]:
+            if min(one[3], other[3]) - max(one[1], other[1]) > 4 and min(one[4], other[4]) - max(one[2], other[2]) > 4:
+                found.append(f'"{other[0]}" lies over "{one[0]}", {min(one[4], other[4]) - max(one[2], other[2])} pixels too high or too near')
+    return found
+
+
 def use(root: "tk.Tk") -> None:
     """What the program would do in its main loop, but driven from here."""
     global pressed, windows
@@ -50,6 +95,14 @@ def use(root: "tk.Tk") -> None:
     except tk.TclError:
         pass
     if not settle(0.6):
+        return
+    if os.path.exists("show.txt"):  # only its picture is wanted, which the process outside takes
+        with open("faults.txt", "w", encoding="utf-8") as file:
+            file.write("\n".join(cut_off(root)[:8]))
+        with open("window.txt", "w", encoding="utf-8") as file:
+            file.write(root.wm_frame())
+        settle(3)
+        root.destroy()
         return
     done: set[str] = set()
     for _ in range(3):  # pressing a button may show new ones

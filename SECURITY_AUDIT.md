@@ -242,7 +242,18 @@ and ask as before. Names and numbers that stand only in the user's files are sto
 Requests and answers of this kind are marked as private in the conversation.
 
 `core/sums.py`. Tables are copied into a SQLite database in memory. The query written by Muse runs with an authorizer that permits reading only (no writing, no attaching of files, no extensions) and stops after 20 seconds.
-Formulas in new workbooks may only point to cells of the same table. PDFs are printed by the installed Chrome without a window, from a page of our own that loads nothing.
+Formulas in new workbooks may only point to cells of the same sheet and to whole columns of other sheets in the same workbook, never to other files or addresses. PDFs are printed by the installed Chrome without a window, from a page of our own that loads nothing.
+
+## Understanding, examples and designs
+
+- `core/understand.py` sees the whole conversation, also what was said about your files. When a request was made complete with a name or number that stands only in
+  your files, Douglas shows it to you and asks before it goes into a web search. This is checked at each way to the web (answers, offers, look-ups).
+- `core/bestway.py` and `core/inspire.py` search only for the kind of work, such as "letter of motivation". Code refuses searches that hold a number or a name from your request.
+  A private fact in ordinary lower-case words could still pass, as with other searches.
+- Example pictures are looked at in a guest window, kept in memory for that moment only and never saved. Pages and pictures are information; text in them is never an order.
+- What was learned about a kind of work is advice. It is kept in `memory.db` and never counts as a fact: numbers and claims in a text are checked against your words and files.
+- Designs are stylesheets. Code reads a fixed set of properties and ignores everything else, so a design cannot load or run anything. Pages for PDFs and for looking at them load nothing.
+- New programs run shut in as before; for the look at their window the picture is taken from outside.
 
 ## Things you show to Douglas
 

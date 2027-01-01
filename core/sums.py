@@ -249,13 +249,18 @@ def work_out(vlm: VLMClient, task: str, paths: Sequence[Path], stop: Callable[[]
 
 
 # --- The file ------------------------------------------------------------------------------------------------
-def save(worked: Worked, path: Path) -> None:
+def save(worked: Worked, path: Path, vlm: VLMClient | None = None, purpose: str = "", stop: Callable[[], bool] = lambda: False, say: Callable[[str], None] = lambda text: None, look: Callable[[str], Any] | None = None) -> None:
+    """With Muse, each table gets the look that suits it."""
     if path.suffix.lower() == ".csv":
         with path.open("w", encoding="utf-8-sig", newline="") as file:
             writer = csv.writer(file)
             for sheet in worked.sheets[:1]:
                 writer.writerow(sheet.columns)
                 writer.writerows([[f"'{v}" if isinstance(v, str) and v[:1] in "=+-@" else v for v in row] for row in sheet.rows])
+        return
+    from core import design
+    if vlm is not None and len(worked.sheets) <= 4 and design.save_tables(vlm, path, [design.Sheet(s.name, s.columns, [["" if v is None else v for v in row] for row in s.rows], [["" if v is None else v for v in row] for row in s.rows])
+                                                          for s in worked.sheets], purpose, stop, say, look):
         return
     from core.build.office import _letters, write_xlsx
     book: dict[str, dict[str, Any]] = {}

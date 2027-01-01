@@ -48,36 +48,92 @@ def _text(value: object) -> str:
 
 
 class _Styles:
-    """Every combination of look and number format that is used."""
-
-    FONTS = ('<font><sz val="11"/><name val="Segoe UI"/></font>',
-             '<font><b/><sz val="11"/><color rgb="FFFFFFFF"/><name val="Segoe UI"/></font>',
-             '<font><b/><sz val="16"/><color rgb="FF12355B"/><name val="Segoe UI"/></font>')
+    """Every combination of letters, colour, lines, place and number format that is used."""
 
     def __init__(self) -> None:
         self.formats: dict[str, int] = {}
-        self.used: dict[tuple[int, str], int] = {(0, ""): 0}
+        self.fonts: dict[str, int] = {'<font><sz val="11"/><name val="Segoe UI"/></font>': 0}
+        self.fills: dict[str, int] = {"none": 0, "gray125": 1}
+        self.borders: dict[str, int] = {"<border><left/><right/><top/><bottom/><diagonal/></border>": 0}
+        self.used: dict[tuple[int, int, int, int, str], int] = {(0, 0, 0, 0, ""): 0}
+        self.marks: dict[str, int] = {}
 
-    def of(self, look: int, number: str) -> int:
-        if number and number not in self.formats:
-            self.formats[number] = 164 + len(self.formats)
-        return self.used.setdefault((look, number), len(self.used))
+    def of(self, number: str = "", font: str = "Segoe UI", size: float = 11, bold: bool = False, ink: str = "", fill: str = "",
+           lines: Mapping[str, tuple[str, str]] | None = None, across: str = "", wrap: bool = False, down: str = "") -> int:
+        letters = (f'<font>{"<b/>" if bold else ""}<sz val="{size:g}"/>{f"""<color rgb="{_rgb(ink)}"/>""" if ink else ""}<name val={quoteattr(font)}/></font>')
+        edge = "".join(f'<{side} style="{lines[side][0]}"><color rgb="{_rgb(lines[side][1])}"/></{side}>' if lines and side in lines else f"<{side}/>"
+                       for side in ("left", "right", "top", "bottom"))
+        place = "".join(f' {name}="{value}"' for name, value in (("horizontal", across), ("vertical", down), ("wrapText", "1" if wrap else "")) if value)
+        number_id = self.formats.setdefault(number, 164 + len(self.formats)) if number else 0
+        key = (number_id, self.fonts.setdefault(letters, len(self.fonts)), self.fills.setdefault(_rgb(fill), len(self.fills)) if fill else 0,
+               self.borders.setdefault(f"<border>{edge}<diagonal/></border>", len(self.borders)), place)
+        return self.used.setdefault(key, len(self.used))
+
+    def mark(self, ink: str, fill: str) -> int:
+        """A look that a cell takes on by its value."""
+        return self.marks.setdefault(f'<dxf><font><color rgb="{_rgb(ink)}"/></font>{f"""<fill><patternFill><bgColor rgb="{_rgb(fill)}"/></patternFill></fill>""" if fill else ""}</dxf>', len(self.marks))
 
     def xml(self) -> str:
         cells = "".join(
-            f'<xf numFmtId="{self.formats.get(number, 0)}" fontId="{look}" fillId="{2 if look == 1 else 0}" '
-            f'borderId="0" xfId="0" applyNumberFormat="1" applyFont="1" applyFill="1"/>'
-            for look, number in self.used)
+            f'<xf numFmtId="{number}" fontId="{font}" fillId="{fill}" borderId="{border}" xfId="0" applyNumberFormat="1" applyFont="1" applyFill="1" applyBorder="1"'
+            + (f' applyAlignment="1"><alignment{place}/></xf>' if place else "/>") for number, font, fill, border, place in self.used)
         formats = "".join(f'<numFmt numFmtId="{i}" formatCode={quoteattr(f)}/>' for f, i in self.formats.items())
+        fills = "".join(f'<fill><patternFill patternType="{name}"/></fill>' if i < 2 else
+                        f'<fill><patternFill patternType="solid"><fgColor rgb="{name}"/><bgColor indexed="64"/></patternFill></fill>' for name, i in self.fills.items())
         return (f'{_HEAD}<styleSheet xmlns="{_MAIN}">'
                 + (f'<numFmts count="{len(self.formats)}">{formats}</numFmts>' if formats else "")
-                + f'<fonts count="3">{"".join(self.FONTS)}</fonts><fills count="3"><fill><patternFill '
-                'patternType="none"/></fill><fill><patternFill patternType="gray125"/></fill><fill><patternFill '
-                'patternType="solid"><fgColor rgb="FF12355B"/><bgColor indexed="64"/></patternFill></fill></fills>'
-                '<borders count="1"><border><left/><right/><top/><bottom/><diagonal/></border></borders>'
+                + f'<fonts count="{len(self.fonts)}">{"".join(self.fonts)}</fonts><fills count="{len(self.fills)}">{fills}</fills>'
+                f'<borders count="{len(self.borders)}">{"".join(self.borders)}</borders>'
                 '<cellStyleXfs count="1"><xf numFmtId="0" fontId="0" fillId="0" borderId="0"/></cellStyleXfs>'
-                f'<cellXfs count="{len(self.used)}">{cells}</cellXfs><cellStyles count="1"><cellStyle '
-                'name="Normal" xfId="0" builtinId="0"/></cellStyles></styleSheet>')
+                f'<cellXfs count="{len(self.used)}">{cells}</cellXfs><cellStyles count="1"><cellStyle name="Normal" xfId="0" builtinId="0"/></cellStyles>'
+                + (f'<dxfs count="{len(self.marks)}">{"".join(self.marks)}</dxfs>' if self.marks else "") + "</styleSheet>")
+
+
+def _rgb(colour: str) -> str:
+    if not re.fullmatch(r"#?[0-9a-fA-F]{6}", colour):
+        raise ValueError(f"{colour!r} is no colour; write it as #1F4E79")
+    return "FF" + colour.lstrip("#").upper()
+
+
+def on(colour: str) -> str:
+    """White or dark letters, whichever can be read on a colour."""
+    r, g, b = (int(_rgb(colour)[i:i + 2], 16) for i in (2, 4, 6))
+    return "#FFFFFF" if 0.299 * r + 0.587 * g + 0.114 * b < 150 else "#1C1C1C"
+
+
+TONES = {"good": ("#1E6B3A", "#DDF1E3"), "warn": ("#8A5A00", "#FFF0CC"), "bad": ("#A12622", "#FBE0DE"), "calm": ("#4A5563", "#E8ECF1")}
+
+
+def _look(design: Mapping[str, Any], row: int, column: str, head: int, text: bool) -> dict[str, Any]:
+    """How one cell looks in a designed sheet."""
+    if "parts" in design:  # everything is said there
+        parts, across = design["parts"], (design.get("align") or {}).get(column, "")
+        if row < head:
+            return {"down": "center"} | parts["title" if row == 1 else "note"]
+        if row == head:
+            return {"down": "center", "wrap": True} | parts["head"] | ({"across": across} if across else {})
+        part = dict(parts["cell"])
+        for name, counts in (("other", (row - head) % 2 == 0), ("key", column == "A"), ("total", row in (design.get("total") or ()))):
+            if counts:
+                part |= {k: v for k, v in parts[name].items() if v and v != parts["cell"].get(k)}
+        return {"down": "center", "wrap": text and column in (design.get("wrap") or ())} | part | ({"across": across} if across else {})
+    accent, soft, ink = design.get("accent", "#12355B"), design.get("soft", "#EEF2F7"), design.get("ink", "#1F2328")
+    base: dict[str, Any] = {"font": design.get("font", "Segoe UI"), "size": design.get("size", 11), "ink": ink, "down": "center"}
+    if row < head:  # title and the line under it
+        return base | ({"size": design.get("title_size", 18), "bold": True, "ink": accent} if row == 1 else {"ink": "#5F6772"})
+    across = (design.get("align") or {}).get(column, "")
+    if row == head:
+        kind = design.get("head", "band")
+        return base | {"bold": True, "across": across, "wrap": True} | (
+            {"ink": on(accent), "fill": accent} if kind == "band" else {"ink": accent, "lines": {"bottom": ("medium", accent)}} if kind == "line" else {"ink": accent})
+    grey, rows = "#D5D9DF", design.get("rows", "lines")
+    lines = {"lines": {"bottom": ("thin", grey)}, "grid": {s: ("thin", grey) for s in ("left", "right", "top", "bottom")}}.get(rows, {})
+    more: dict[str, Any] = {"lines": lines, "across": across, "bold": column in (design.get("bold") or ()), "wrap": text and column in (design.get("wrap") or ())}
+    if rows == "striped" and (row - head) % 2 == 0:
+        more["fill"] = soft
+    if row in (design.get("total") or ()):
+        more |= {"bold": True, "lines": {"top": ("thin", accent), "bottom": ("double", accent)}, "fill": ""}
+    return base | more
 
 
 def _chart_xml(chart: Mapping[str, Any], number: int) -> str:
@@ -92,9 +148,10 @@ def _chart_xml(chart: Mapping[str, Any], number: int) -> str:
             raise ValueError(f"a chart needs ranges such as Months!B2:B13, not {area!r}")
         return f"'{m[1]}'!${m[2]}${m[3]}:${m[4]}${m[5]}"
 
+    colour = _rgb(chart.get("colour", "#2F6FB2"))[2:]
     series = ('<c:ser><c:idx val="0"/><c:order val="0"/>'
-              + ("" if kind == "pie" else '<c:spPr><a:solidFill><a:srgbClr val="2F6FB2"/></a:solidFill></c:spPr>'
-                 if kind != "line" else '<c:spPr><a:ln w="28575"><a:solidFill><a:srgbClr val="2F6FB2"/>'
+              + ("" if kind == "pie" else f'<c:spPr><a:solidFill><a:srgbClr val="{colour}"/></a:solidFill></c:spPr>'
+                 if kind != "line" else f'<c:spPr><a:ln w="28575"><a:solidFill><a:srgbClr val="{colour}"/>'
                  '</a:solidFill></a:ln></c:spPr><c:marker><c:symbol val="none"/></c:marker>')
               + ('<c:invertIfNegative val="0"/>' if kind in ("column", "bar") else "")
               + f'<c:cat><c:strRef><c:f>{escape(fixed(chart["labels"]))}</c:f></c:strRef></c:cat>'
@@ -147,7 +204,8 @@ def write_xlsx(path: str | os.PathLike[str], sheets: Mapping[str, Mapping[str, A
                formats: Mapping[str, Mapping[str, str]] | None = None,
                charts: Sequence[Mapping[str, Any]] = (),
                lists: Mapping[str, Mapping[str, Any]] | None = None,
-               keys: Mapping[str, str] | None = None, keep: bool = True) -> None:
+               keys: Mapping[str, str] | None = None, keep: bool = True,
+               design: Mapping[str, Mapping[str, Any]] | None = None) -> None:
     """Write a real Excel workbook.
 
     sheets  {"Sales": {"A1": "Date", "B1": "Amount", "A2": date(2027, 1, 31), "B2": 12.5, "B3": "=SUM(B2:B2)"}}
@@ -156,6 +214,12 @@ def write_xlsx(path: str | os.PathLike[str], sheets: Mapping[str, Mapping[str, A
               "values": "Months!C2:C13", "at": "D2"}]
     lists   {"Sales": {"C2:C500": "Customers!$A$2:$A$100"}} for drop-down lists
     keys    {"Total pay": "Overview!B5"} the figures that matter most, and where they are
+    design  {"Sales": {"font": "Calibri", "size": 11, "accent": "#1F4E79", "soft": "#EEF3F8", "ink": "#222222",
+             "header_row": 4, "head": "band, line or plain", "rows": "open, lines, grid or striped", "total": [20],
+             "widths": {"A": 32}, "align": {"B": "center"}, "wrap": ["C"], "bold": ["A"], "height": 22,
+             "marks": [{"at": "D5:D50", "word": "late", "tone": "good, warn, bad or calm"}],
+             "bars": ["C5:C50"], "shades": ["E5:E50"], "below_zero": ["F5:F50"], "landscape": True}} the look of a sheet. With a header_row
+             below 1, row 1 is the title and the rows between are notes.
     """
     if not sheets:
         raise ValueError("a workbook needs at least one sheet")
@@ -214,11 +278,14 @@ def write_xlsx(path: str | os.PathLike[str], sheets: Mapping[str, Mapping[str, A
         first = {c: plain[name].get(f"{_letters(c)}1") for c in range(1, 200)}
         headed = sum(isinstance(v, str) and bool(v) for v in first.values()) >= 2 and not any(
             isinstance(v, (int, float)) for v in first.values())
+        drawn = (design or {}).get(name)
+        head = int(drawn.get("header_row", 1)) if drawn is not None else 1
         for ref, value in plain[name].items():
             row, column = _place(ref)
             shown = calculated[name].get(ref, value)
             look = 1 if headed and row == 1 else 2 if ref == "A1" and isinstance(value, str) else 0
-            number_format = wanted.get(ref) or wanted.get(_letters(column)) if look != 1 else ""
+            top = look == 1 if drawn is None else row <= head
+            number_format = wanted.get(ref) or wanted.get(_letters(column)) if not top else ""
             if not number_format and ref in days[name]:
                 number_format = "dd/mm/yyyy"
             if not number_format and ref in clock[name]:
@@ -227,7 +294,10 @@ def write_xlsx(path: str | os.PathLike[str], sheets: Mapping[str, Mapping[str, A
                 number_format = "dd/mm/yyyy hh:mm"
             if not number_format and isinstance(shown, float) and not float(shown).is_integer():
                 number_format = "#,##0.00"
-            style = styles.of(look, number_format or "")
+            if drawn is not None:
+                style = styles.of(number_format or "", **_look(drawn, row, _letters(column), head, isinstance(shown, str)))
+            else:
+                style = styles.of(number_format or "", **({"bold": True, "ink": "#FFFFFF", "fill": "#12355B"} if look == 1 else {"bold": True, "size": 16, "ink": "#12355B"} if look == 2 else {}))
             attributes = f'<c r="{ref}" s="{style}"'
             if value is None or value == "":
                 cell = attributes + "/>"
@@ -249,18 +319,29 @@ def write_xlsx(path: str | os.PathLike[str], sheets: Mapping[str, Mapping[str, A
                 cell = f'{attributes} t="inlineStr"><is><t xml:space="preserve">{_text(value)}</t></is></c>'
             rows.setdefault(row, {})[column] = cell
             size = 11 if ref in days[name] else len(f"{shown:,.2f}" if isinstance(shown, float) else str(shown or ""))
-            if not (look == 2 and not headed):
+            if not (look == 2 and not headed) if drawn is None else row >= head:
                 widths[column] = max(widths.get(column, 9), min(size * 1.15 + 3, 55))
-        xml = [f'{_HEAD}<worksheet xmlns="{_MAIN}" xmlns:r="{_REL}"><sheetViews><sheetView '
-               f'{"tabSelected=\"1\" " if index == 1 else ""}workbookViewId="0">'
-               + ('<pane ySplit="1" topLeftCell="A2" activePane="bottomLeft" state="frozen"/>' if headed else "")
+        if drawn is not None:
+            for letter, wide in (drawn.get("widths") or {}).items():
+                widths[_place(f"{letter}1")[1]] = max(3, min(float(wide), 90))
+        xml = [f'{_HEAD}<worksheet xmlns="{_MAIN}" xmlns:r="{_REL}">{"<sheetPr><pageSetUpPr fitToPage=\"1\"/></sheetPr>" if drawn is not None else ""}<sheetViews><sheetView '
+               f'{"showGridLines=\"0\" " if drawn is not None else ""}{"tabSelected=\"1\" " if index == 1 else ""}workbookViewId="0">'
+               + (f'<pane ySplit="{head}" topLeftCell="A{head + 1}" activePane="bottomLeft" state="frozen"/>' if headed or drawn is not None else "")
                + "</sheetView></sheetViews>"]
         if widths:
-            xml.append("<cols>" + "".join(f'<col min="{c}" max="{c}" width="{w:.1f}" customWidth="1"/>'
-                                          for c, w in sorted(widths.items())) + "</cols>")
+            ground = f' style="{styles.of(fill=drawn["page"])}"' if drawn is not None and drawn.get("page") else ""  # the colour of the whole sheet
+            last = max(widths)
+            xml.append("<cols>" + "".join(f'<col min="{c}" max="{c}" width="{widths.get(c, 9):.1f}" customWidth="1"{ground}/>' for c in (range(1, last + 1) if ground else sorted(widths)))
+                       + (f'<col min="{last + 1}" max="16384" width="9.1" customWidth="1"{ground}/>' if ground else "") + "</cols>")
         xml.append("<sheetData>" + "".join(
-            f'<row r="{r}">{"".join(cell for _, cell in sorted(cells.items()))}</row>'
+            f'<row r="{r}"{_height(drawn, r, head)}>{"".join(cell for _, cell in sorted(cells.items()))}</row>'
             for r, cells in sorted(rows.items())) + "</sheetData>")
+        if drawn is not None:
+            if area := drawn.get("filter"):
+                xml.append(f'<autoFilter ref="{escape(area)}"/>')
+            if merged := drawn.get("merge") or ():
+                xml.append(f'<mergeCells count="{len(merged)}">' + "".join(f'<mergeCell ref="{escape(area)}"/>' for area in merged) + "</mergeCells>")
+            xml += _by_value(drawn, styles)
         choices = (lists or {}).get(name, {})
         if choices:
             xml.append(f'<dataValidations count="{len(choices)}">' + "".join(
@@ -268,10 +349,17 @@ def write_xlsx(path: str | os.PathLike[str], sheets: Mapping[str, Mapping[str, A
                 + (escape(str(source).lstrip("=")) if isinstance(source, str) else
                    escape('"' + ",".join(map(str, source)) + '"')) + "</formula1></dataValidation>"
                 for area, source in choices.items()) + "</dataValidations>")
+        rels: list[tuple[str, str, str]] = []
+        if drawn is not None:
+            addresses = [(ref, value) for ref, value in plain[name].items() if isinstance(value, str) and re.fullmatch(r"https:/{2}[^\s\"<>]{4,1900}", value)][:900]
+            if addresses:
+                rels = [(f"web{n}", "hyperlink", value) for n, (_, value) in enumerate(addresses, 1)]
+                xml.append("<hyperlinks>" + "".join(f'<hyperlink ref="{ref}" r:id="web{n}"/>' for n, (ref, _) in enumerate(addresses, 1)) + "</hyperlinks>")
+            xml.append('<pageMargins left="0.5" right="0.5" top="0.6" bottom="0.6" header="0.3" footer="0.3"/><pageSetup paperSize="9" '
+                       f'orientation="{"landscape" if drawn.get("landscape") else "portrait"}" fitToWidth="1" fitToHeight="0"/>')
         if name in by_sheet:
             xml.append('<drawing r:id="rId1"/>')
-            files[f"xl/worksheets/_rels/sheet{index}.xml.rels"] = _links(
-                [("rId1", "drawing", f"../drawings/drawing{index}.xml")])
+            rels.append(("rId1", "drawing", f"../drawings/drawing{index}.xml"))
             files[f"xl/drawings/drawing{index}.xml"] = (
                 f'{_HEAD}<xdr:wsDr xmlns:xdr="http://schemas.openxmlformats.org/drawingml/2006/spreadsheetDrawing" '
                 f'xmlns:a="http://schemas.openxmlformats.org/drawingml/2006/main" xmlns:r="{_REL}">'
@@ -280,13 +368,15 @@ def write_xlsx(path: str | os.PathLike[str], sheets: Mapping[str, Mapping[str, A
             files[f"xl/drawings/_rels/drawing{index}.xml.rels"] = _links(
                 [(f"rId{n}", "chart", f"../charts/chart{number}.xml")
                  for n, (number, _) in enumerate(by_sheet[name], 1)])
+        if rels:
+            files[f"xl/worksheets/_rels/sheet{index}.xml.rels"] = _links(rels)
         files[f"xl/worksheets/sheet{index}.xml"] = "".join(xml) + "</worksheet>"
         kinds[f"xl/worksheets/sheet{index}.xml"] = "spreadsheetml.worksheet"
     files["xl/styles.xml"] = styles.xml()
     files["xl/workbook.xml"] = (
         f'{_HEAD}<workbook xmlns="{_MAIN}" xmlns:r="{_REL}"><sheets>' + "".join(
             f'<sheet name={quoteattr(name)} sheetId="{i}" r:id="rId{i}"/>' for i, name in enumerate(names, 1))
-        + '</sheets><calcPr calcId="191029" fullCalcOnLoad="1"/></workbook>')
+        + "</sheets>" + _repeated(names, design or {}) + '<calcPr calcId="191029" fullCalcOnLoad="1"/></workbook>')
     files["xl/_rels/workbook.xml.rels"] = _links(
         [(f"rId{i}", "worksheet", f"worksheets/sheet{i}.xml") for i in range(1, len(names) + 1)]
         + [(f"rId{len(names) + 1}", "styles", "styles.xml")])
@@ -303,9 +393,53 @@ def write_xlsx(path: str | os.PathLike[str], sheets: Mapping[str, Mapping[str, A
         _keep(path, {"sheets": plain, "charts": list(charts), "keys": dict(keys or {})})
 
 
+def _height(design: Mapping[str, Any] | None, row: int, head: int) -> str:
+    if design is None:
+        return ""
+    if "parts" in design:
+        part = "title" if row == 1 < head else "note" if row < head else "head" if row == head else "cell"
+        high = (design.get("heights") or {}).get(part) or design["parts"][part]["size"] * 1.75
+        return "" if part == "cell" and design.get("wrap") else f' ht="{max(high, design["parts"][part]["size"] * 1.3):g}" customHeight="1"'
+    size = design.get("title_size", 18) * 1.7 if row == 1 < head else 18 if row < head else design.get("height", 20) * (1.25 if row == head else 1)
+    return "" if row > head and design.get("wrap") else f' ht="{size:g}" customHeight="1"'  # long texts make their row higher by themselves
+
+
+def _by_value(design: Mapping[str, Any], styles: _Styles) -> list[str]:
+    """Colours that follow the values: words with a meaning, bars and shades."""
+    xml, rank = [], 0
+
+    def rule(area: str, kind: str, inside: str) -> None:
+        nonlocal rank
+        rank += 1
+        xml.append(f'<conditionalFormatting sqref="{escape(area)}"><cfRule type="{kind}" priority="{rank}"{inside}</cfRule></conditionalFormatting>')
+    for mark in design.get("marks") or ():
+        ink, fill = (design.get("tones") or {}).get(mark["tone"]) or TONES[mark["tone"]]
+        word = str(mark["word"]).replace('"', '""')
+        rule(mark["at"], "cellIs", f' dxfId="{styles.mark(ink, fill)}" operator="equal"><formula>{escape(chr(34) + word + chr(34))}</formula>')
+    for area in design.get("below_zero") or ():
+        rule(area, "cellIs", f' dxfId="{styles.mark("#A12622", "")}" operator="lessThan"><formula>0</formula>')
+    accent = design.get("accent", "#12355B")
+    for area in design.get("bars") or ():
+        rule(area, "dataBar", f'><dataBar><cfvo type="num" val="0"/><cfvo type="max"/><color rgb="{_rgb(_lighter(accent, 0.55))}"/></dataBar>')
+    for area in design.get("shades") or ():
+        rule(area, "colorScale", f'><colorScale><cfvo type="min"/><cfvo type="max"/><color rgb="FFFFFFFF"/><color rgb="{_rgb(_lighter(accent, 0.5))}"/></colorScale>')
+    return xml
+
+
+def _lighter(colour: str, share: float) -> str:
+    return "#" + "".join(f"{round(v + (255 - v) * share):02X}" for v in (int(_rgb(colour)[i:i + 2], 16) for i in (2, 4, 6)))
+
+
+def _repeated(names: Sequence[str], design: Mapping[str, Mapping[str, Any]]) -> str:
+    """On paper, the header stands on every page."""
+    rows = "".join(f'<definedName name="_xlnm.Print_Titles" localSheetId="{i}">\'{escape(name)}\'!${design[name].get("header_row", 1)}:${design[name].get("header_row", 1)}</definedName>'
+                   for i, name in enumerate(names) if name in design)
+    return f"<definedNames>{rows}</definedNames>" if rows else ""
+
+
 def _links(parts: Sequence[tuple[str, str, str]]) -> str:
     return (f'{_HEAD}<Relationships xmlns="{_PACK}/relationships">' + "".join(
-        f'<Relationship Id="{i}" Type="{_REL}/{kind}" Target="{target}"/>' for i, kind, target in parts)
+        f'<Relationship Id="{i}" Type="{_REL}/{kind}" Target={quoteattr(target)}{" TargetMode=" + chr(34) + "External" + chr(34) if kind == "hyperlink" else ""}/>' for i, kind, target in parts)
         + "</Relationships>")
 
 
