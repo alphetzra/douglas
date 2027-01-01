@@ -480,8 +480,22 @@ def _is_date(code: str) -> bool:
     return re.search(r"(?i)[dy]", re.sub(r'"[^"]*"|\[[^\]]*\]|\\.', "", code)) is not None
 
 
-def read_xlsx(path: str | os.PathLike[str]) -> dict[str, dict[str, Any]]:
-    """{"Sheet": {"A1": value}} with the shown values; dates as text like 2027-01-31."""
+_REF = re.compile(r'("[^"]*")|(?<![A-Za-z0-9_])(\$?)([A-Z]{1,3})(\$?)(\d{1,7})\b(?![(!])')
+
+
+def _carried(formula: str, rows: int, columns: int) -> str:
+    """A formula as it stands so many rows and columns further on. Excel writes it only once for a whole column."""
+    def go(m: re.Match[str]) -> str:
+        if m[1]:
+            return m[0]
+        column = m[3] if m[2] else _letters(max(1, _place(f"{m[3]}1")[1] + columns))
+        return f"{m[2]}{column}{m[4]}{int(m[5]) if m[4] else max(1, int(m[5]) + rows)}"
+    return _REF.sub(go, formula)
+
+
+def read_xlsx(path: str | os.PathLike[str], formulas: bool = False) -> dict[str, dict[str, Any]]:
+    """{"Sheet": {"A1": value}} with the shown values; dates as text like 2027-01-31. With ``formulas`` they stand as =B2*C2."""
+    shared: dict[tuple[str, str], tuple[int, int, str]] = {}
     space = {"m": _MAIN}
     with zipfile.ZipFile(path) as archive:
         names = archive.namelist()
@@ -504,6 +518,19 @@ def read_xlsx(path: str | os.PathLike[str]) -> dict[str, dict[str, Any]]:
             for c in ET.fromstring(archive.read(target if target.startswith("xl/") else f"xl/{target}")).iterfind(
                     ".//m:c", space):
                 value, kind = c.find("m:v", space), c.get("t")
+                told = c.find("m:f", space) if formulas else None
+                if told is not None:
+                    row, column = _place(c.get("r", "A1"))
+                    key = (sheet.get("name", ""), told.get("si", ""))
+                    if told.get("t") == "shared" and told.text:
+                        shared[key] = row, column, told.text
+                    if told.text:
+                        cells[c.get("r", "")] = f"={told.text}"
+                        continue
+                    if key in shared:
+                        first = shared[key]
+                        cells[c.get("r", "")] = f"={_carried(first[2], row - first[0], column - first[1])}"
+                        continue
                 if kind == "inlineStr":
                     cells[c.get("r", "")] = "".join(t.text or "" for t in c.iterfind(".//m:t", space))
                 elif value is None or value.text is None:

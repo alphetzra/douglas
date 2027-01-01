@@ -673,6 +673,89 @@ def to_word(text: str, design: Design, path: Path) -> None:
     with zipfile.ZipFile(path, "w", zipfile.ZIP_DEFLATED) as archive:
         for name in ("[Content_Types].xml", "_rels/.rels", *[n for n in parts if n not in ("[Content_Types].xml", "_rels/.rels")]):
             archive.writestr(name, parts[name])
+    keep_design(path, text, design.source)
+
+
+# --- The design travels inside the file ------------------------------------------------------------
+# So a file can be changed later without losing its look, also after a restart, another name or another place.
+# It is an ordinary "custom XML part", which Word and Excel keep. It holds only the text of the file itself and its stylesheet.
+_KEPT, _MARK = "customXml/item1.xml", b"\n%DouglasDesign "
+
+
+@dataclass
+class Kept:
+    text: str  # with its marks; "" for a workbook
+    style: str
+    plans: list[dict[str, Any]]
+    fresh: bool  # nobody changed the words since Douglas wrote them
+
+
+def _body(files: Mapping[str, bytes]) -> bytes:
+    """What decides whether somebody has changed the file."""
+    return b"".join(files[n] for n in sorted(files) if n == "word/document.xml" or re.fullmatch(r"xl/worksheets/sheet\d+\.xml", n))
+
+
+def _packed(source: Mapping[str, Any], body: bytes) -> bytes:
+    import hashlib
+    import json
+    import zlib
+    return base64.b64encode(zlib.compress(json.dumps({**source, "of": hashlib.sha256(body).hexdigest()}).encode()))
+
+
+def keep_design(path: Path, text: str, style: str, plans: Sequence[dict[str, Any]] = ()) -> None:
+    source = {"text": text, "style": style, "plans": list(plans)}
+    if path.suffix.lower() == ".pdf":
+        raw = path.read_bytes()
+        start = re.findall(rb"startxref\s+(\d+)", raw)
+        if start:  # a comment, and the end of the file once more behind it, as the format wants it
+            path.write_bytes(raw.rstrip() + _MARK + _packed(source, raw.rstrip()) + b"\nstartxref\n" + start[-1] + b"\n%%EOF\n")
+        return
+    with zipfile.ZipFile(path) as archive:
+        files = {name: archive.read(name) for name in archive.namelist()}
+    links = "word/_rels/document.xml.rels" if "word/document.xml" in files else "xl/_rels/workbook.xml.rels"
+    files[_KEPT] = b'<?xml version="1.0" encoding="UTF-8" standalone="yes"?>\n<design xmlns="urn:douglas:design">' + _packed(source, _body(files)) + b"</design>"
+    link = b'<Relationship Id="rIdDesign" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/customXml" Target="../customXml/item1.xml"/>'
+    files[links] = files[links].replace(b"</Relationships>", link + b"</Relationships>")
+    if b'Extension="xml"' not in files["[Content_Types].xml"]:
+        files["[Content_Types].xml"] = re.sub(rb"(<Types [^>]*>)", rb'\1<Default Extension="xml" ContentType="application/xml"/>', files["[Content_Types].xml"], count=1)
+    with zipfile.ZipFile(path, "w", zipfile.ZIP_DEFLATED) as archive:
+        for name, content in files.items():
+            archive.writestr(name, content)
+
+
+def kept_design(path: Path) -> Kept | None:
+    """The design that a file of Douglas carries, or None."""
+    import hashlib
+    import json
+    import zlib
+    try:
+        if path.suffix.lower() == ".pdf":
+            raw = path.read_bytes()
+            body, mark, rest = raw.rpartition(_MARK)
+            packed = rest.split(b"\n", 1)[0] if mark else b""
+        else:
+            with zipfile.ZipFile(path) as archive:
+                files = {name: archive.read(name) for name in archive.namelist() if archive.getinfo(name).file_size < 30_000_000}
+            found = [m[1] for name, content in files.items() if name.startswith("customXml/") and (m := re.search(rb'<design xmlns="urn:douglas:design">([^<]*)</design>', content))]
+            body, packed = _body(files), found[0] if found else b""
+        if not packed:
+            return None
+        unpacker = zlib.decompressobj()
+        source = json.loads(unpacker.decompress(base64.b64decode(packed), 20_000_000))
+        return Kept(str(source["text"]), str(source["style"]), [dict(p) for p in source["plans"]], source["of"] == hashlib.sha256(body).hexdigest())
+    except (OSError, ValueError, KeyError, TypeError, zlib.error, zipfile.BadZipFile):
+        return None
+
+
+def followed(style: str, old: str, new: str) -> str:
+    """The stylesheet for a changed text: sections at the side that have a new name, for example in another language, stay there."""
+    before, after = ([b.text for b in blocks(t) if b.kind == "head"] for t in (old, new))
+    design = read_style(style)
+    if design is None or len(before) != len(after) or not design.raw("side", "sections"):
+        return style
+    names = {a.strip("#* ").lower(): b for a, b in zip(before, after)}
+    sections = " | ".join(names.get(s.strip("#* ").lower(), s.strip()) for s in design.raw("side", "sections").split("|"))
+    return f"{style}\nside {{ sections: {sections} }}"
 
 
 # --- The same as a page, for PDF and for looking at it ------------------------------------------
@@ -1114,6 +1197,7 @@ def to_excel(path: Path, sheets: Sequence[tuple[Sheet, SheetDesign]]) -> None:
             charts.append({"sheet": name, "type": d.chart.kind, "title": d.chart.title or d.chart.values, "colour": bar, "at": f"{_letters(len(sheet.columns) + 2)}{head}",
                            "labels": f"{name}!{letters[d.chart.labels]}{first}:{letters[d.chart.labels]}{end}", "values": f"{name}!{letters[d.chart.values]}{first}:{letters[d.chart.values]}{end}"})
     write_xlsx(path, book, formats, charts, {k: v for k, v in lists.items() if v} or None, keep=False, design=looks)
+    keep_design(path, "", sheets[0][1].look.source, [{"name": name, **made.plan.model_dump()} for name, (_, made) in zip(book, sheets)])
 
 
 def sheet_page(sheet: Sheet, made: SheetDesign) -> str:
@@ -1160,6 +1244,43 @@ def sheet_page(sheet: Sheet, made: SheetDesign) -> str:
     return (f"<!doctype html><meta charset=utf-8><style>body{{margin:24px;background:{look.raw('page', 'background') or '#fff'}}}table{{border-collapse:collapse;table-layout:fixed}}td{{padding:2px 7px;overflow:hidden;vertical-align:middle}}</style>"
             f'<div style="width:fit-content"><div style="{web(_css(look, "title", False), quote=True)}">{web(d.title)}</div><div style="{web(_css(look, "note", False), quote=True)};margin:3px 0 14px">{web(d.note)}</div><table><tr>'
             + "".join(f'<td style="{web(css("head"), quote=True)};width:{c.width * 7.4:.0f}px;text-align:{c.align or look.get("head", "text-align") or "left"}">{web(c.name)}</td>' for c in d.columns) + f"</tr>{body}{total}</table></div>")
+
+
+def with_old_look(vlm: VLMClient, sheets: Sequence[Sheet], heads: Sequence[tuple[str, str]], kept: Kept, purpose: str, wish: str, stop: Callable[[], bool]) -> list[tuple[Sheet, SheetDesign]] | None:
+    """A changed workbook in the look it had. New columns take after their neighbours. ``wish``: what shall be different about the look."""
+    look = read_style(kept.style, SHEET_PARTS)
+    if look is None:
+        return None
+    if wish and sheets:
+        look = sheet_look(vlm, purpose, sheets[0], stop, None, wish, look) or look
+    plans = {str(p.get("name", "")).lower(): p for p in kept.plans}
+    out = []
+    for sheet, (title, note) in zip(sheets, heads):
+        raw = plans.get(sheet.name.lower())
+        try:
+            plan = SheetPlan(**{k: v for k, v in raw.items() if k != "name"}) if raw is not None else None
+        except ValueError:
+            plan = None
+        if plan is None:
+            plan = sheet_plan(vlm, f"{purpose} (THIS is the sheet {sheet.name} of that workbook)", sheet, stop)
+            if plan is None:
+                return None
+            title, note = title or plan.title, note or plan.note
+        known = {c.name.lower(): c for c in plan.columns}
+        columns = []
+        for c, name in enumerate(sheet.columns):
+            values = [row[c] for row in sheet.shown if row[c] not in ("", None)]
+            figures = bool(values) and all(isinstance(v, (int, float)) for v in values)
+            look_ = known.get(name.lower())
+            if look_ is None:
+                near = next((k for k in reversed(columns) if figures and k.number and "%" not in k.number), None)
+                look_ = ColumnLook(name=name, width=max(12, min(len(name) + 3, 24)), number=near.number if near else "", align="right" if figures else "", wrap=False, by_value="", choices=[])
+            longest = max((len(str(v)) for v in values if not isinstance(v, float)), default=0)
+            columns.append(look_.model_copy(update={"name": name, "width": max(look_.width, min(longest + 2, 60) if not look_.wrap else 0)}))
+        chart = plan.chart if {plan.chart.labels, plan.chart.values} <= set(sheet.columns) else plan.chart.model_copy(update={"kind": "none"})
+        marks = [m for m in plan.marks if m.column in sheet.columns]
+        out.append((sheet, SheetDesign(plan.model_copy(update={"title": title, "note": note, "columns": columns, "chart": chart, "marks": marks}), look)))
+    return out
 
 
 def save_tables(vlm: VLMClient, path: Path, sheets: Sequence[Sheet], purpose: str, stop: Callable[[], bool], say: Callable[[str], None] = lambda text: None, look: Callable[[str], Examples] | None = None) -> bool:

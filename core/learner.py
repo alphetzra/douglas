@@ -9,7 +9,7 @@ import sqlite3
 from collections.abc import Callable, Mapping, Sequence
 from contextlib import AbstractContextManager, closing
 from dataclasses import dataclass, field
-from datetime import date
+from datetime import date, timedelta
 from pathlib import Path
 from typing import Annotated, Any, Literal, Optional, Protocol
 from urllib.parse import urlsplit
@@ -220,6 +220,22 @@ class KnowledgeStore:
     @staticmethod
     def key(app: str) -> str:
         return " ".join(app_words(app))
+
+    def no_manual(self, app: str, found_none: bool = False) -> bool:
+        """Whether it is known that a program has no official manual online. ``found_none``: remember that now."""
+        with closing(self._connect()) as db, db:
+            db.execute("CREATE TABLE IF NOT EXISTS no_manuals (app TEXT PRIMARY KEY, looked_on TEXT NOT NULL)")
+            if found_none:
+                db.execute("INSERT OR REPLACE INTO no_manuals VALUES (?, ?)", (self.key(app), date.today().isoformat()))
+                return True
+            oldest = (date.today() - timedelta(days=config.NO_MANUAL_DAYS)).isoformat()
+            return db.execute("SELECT 1 FROM no_manuals WHERE app = ? AND looked_on >= ?", (self.key(app), oldest)).fetchone() is not None
+
+    def look_again(self, app: str) -> None:
+        """The user wants a program learned: then its manual is looked for once more."""
+        self.no_manual(app)
+        with closing(self._connect()) as db, db:
+            db.execute("DELETE FROM no_manuals WHERE app = ?", (self.key(app),))
 
     def save(self, app: str, topic: str, facts: Sequence[tuple[Fact, str]]) -> None:
         today = date.today().isoformat()
@@ -481,6 +497,8 @@ class Learner:
                 for number, topic in enumerate([_BASICS, *result.topics], 1):
                     if self._should_stop():
                         return
+                    if (topic if topic != _BASICS else "keyboard shortcuts") in self._store.topics(app):
+                        continue  # read before an interruption
                     words = f"{app} keyboard shortcuts windows" if topic == _BASICS else f"{app} {topic} tutorial"
                     self._report(f"Reading guides ({number} of {len(result.topics) + 1}): {words}. {result.notes} notes so far")
                     useful = 0
@@ -673,6 +691,8 @@ class Learner:
         have = self._manuals.pages(key) if self._manuals.is_official(key) else 0
         if have or not self._allow_web:
             return have
+        if self._store.no_manual(app):  # it was looked for not long ago
+            return 0
         words = f"{app} official user manual"
         if not self._confirm(
                 f"May I look for the manual of {app} in a Chrome guest window? Only these words go "
@@ -682,7 +702,10 @@ class Learner:
             with self._open_browser() as browser:
                 self._report(f"Looking for the manual of {app}")
                 root = self._choose_manual(app, browser.search(words), browser)
-            if root is None or self._should_stop():
+            if self._should_stop():
+                return 0
+            if root is None:
+                self._store.no_manual(app, found_none=True)
                 self._report(f"I found no official online manual of {app}.")
                 return 0
             if not self._confirm(
@@ -696,10 +719,15 @@ class Learner:
                     f"Downloading the {app} manual: {done} pages"
                     + (f", at least {left} to go" if left else "")))
         except (BrowserUnavailable, DownloadRefused) as error:
+            if isinstance(error, DownloadRefused):  # the site does not want it, and will not want it tomorrow
+                self._store.no_manual(app, found_none=True)
             self._report(f"I could not get the manual: {error}")
             return 0
-        if self._should_stop() or len(pages) < 3:
-            return 0  # a single page is no manual
+        if self._should_stop():
+            return 0
+        if len(pages) < 3:  # a single page is no manual
+            self._store.no_manual(app, found_none=True)
+            return 0
         self._manuals.save(key, root, pages)
         self._report(f"The {app} manual is here: {len(pages)} pages")
         return len(pages)

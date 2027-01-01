@@ -53,10 +53,12 @@ def _windows_text(path: Path) -> str:
         _methods_ = [COMMETHOD([], ctypes.c_long, "Initialize", (["in"], ctypes.c_void_p), (["in"], w.DWORD))]
     unknown = ctypes.POINTER(comtypes.IUnknown)
     if path.suffix.lower() == ".pdf":
-        open_stream = ctypes.WinDLL("shlwapi").SHCreateStreamOnFileEx
-        open_stream.argtypes = [w.LPCWSTR, w.DWORD, w.DWORD, w.BOOL, ctypes.c_void_p, ctypes.POINTER(unknown)]
-        stream = unknown()
-        if open_stream(str(path), 0x20, 0, False, None, ctypes.byref(stream)):
+        # From a copy in memory: a file that is only read must never stay locked for the user.
+        open_stream = ctypes.WinDLL("shlwapi").SHCreateMemStream
+        open_stream.argtypes, open_stream.restype = [ctypes.c_char_p, w.UINT], unknown
+        raw = path.read_bytes()
+        stream = open_stream(raw, len(raw)) if raw else None
+        if not stream:
             return ""
         made = comtypes.CoCreateInstance(GUID("{6C337B26-3E38-4F98-813B-FBA18BAB64F5}"), comtypes.IUnknown, 1)
         if made.QueryInterface(WithStream).Initialize(ctypes.cast(stream, ctypes.c_void_p), 0) < 0:

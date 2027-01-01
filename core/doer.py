@@ -5,6 +5,7 @@ Muse chooses the next step and writes the texts. Tools do the steps. Code checks
 never only an opinion. A summary is written, not calculated; only figures are left to programs.
 """
 
+import contextlib
 import re
 import subprocess
 import zipfile
@@ -20,6 +21,7 @@ from pydantic import BaseModel, ConfigDict, Field, create_model
 from core import design, filework
 from core.filetext import PICTURES, text_of
 from core.inspire import Examples
+from core.made import MadeBook, Thing
 from core.privacy_guard import REDACTED
 from core.scout import numbers_fit
 from core.skillbook import Trouble, _yes
@@ -30,7 +32,7 @@ MOVES = 16  # steps for one request at most
 _ROOM = 27_000  # letters of materials for one text
 KINDS = ("txt", "md", "docx", "pdf", "xlsx", "csv", "html")
 Kind = Literal["", "txt", "md", "docx", "pdf", "xlsx", "csv", "html"]
-Tool = Literal["read", "read all", "find", "list", "web", "compare offers", "write", "like example", "save given", "table", "change", "calculate", "app", "windows", "program", "remind", "ask", "answer", "done", "give up"]
+Tool = Literal["read", "read all", "find", "list", "web", "compare offers", "write", "like example", "save given", "table", "change", "calculate", "app", "open", "bring back", "windows", "program", "remind", "ask", "answer", "done", "give up"]
 
 
 class _Form(BaseModel):
@@ -78,6 +80,15 @@ unsaid: the numbers of all sentences that state something about the user, the pe
 Not unsaid: what they said in other words, what follows from it with certainty, a correct calculation, greetings and polite phrases, questions and requests, gaps in square brackets, headings, and ideas or general knowledge where they asked for ideas: dishes of a menu, tips, items of a checklist, steps of a recipe; and a reason for a proposal that is put as an opinion or a possibility. [] if there is none."""
 
 
+class Aim(_Form):
+    words: bool
+    look: Literal["stays", "adjusted", "new"]
+
+
+_AIM = """Somebody wants a finished file changed. words: true if its content changes in any way: text, figures, rows, parts, language, length. false if only its look shall change.
+look: "stays" if they say nothing about it; "adjusted" if they want certain things about it different, such as a colour, a font, sizes, the order of areas; "new" if they want another or a more beautiful design as a whole."""
+
+
 class Verdict(_Form):
     good: bool
     missing: str = Field(max_length=250)
@@ -118,12 +129,16 @@ class Tools:
     tell: Callable[[str, list[Material]], str] = lambda points, materials: points  # says an answer aloud, made from the materials
     know_how: Callable[[str], str] = lambda work: ""  # how the best do this kind of work
     examples: Callable[[str], Examples] | None = None  # looks at pictures of the best real ones
+    made: MadeBook | None = None  # what Douglas has made before
+    change_program: Callable[[Path, str], str] | None = None
+    open_made: Callable[[Path], str] | None = None
 
 
 _NOT_ITS_JOB = re.compile(r"(?i)\b(?:saved?|saving|desktop|file (?:type|format)|(?:word|text|excel|txt|pdf|docx) file|\.(?:txt|docx|pdf)|no translation)\b")
 # A file of the user is only touched if their own words ask for it; nothing that stands in a file or on a page counts.
 _MAY_CHANGE = re.compile(r"(?i)\b(?:chang|rewrit|edit|updat|shorten|expand|translat|correct|fix|improv|replac|remov|delet|append|add|insert|clean|tidy|turn|make|mark|cross|tick|format|sort|adjust|proofread|rephras|modif)\w*\b")
 _PLACED = re.compile(r"(?i)\b(?:saved|created|is (?:now )?(?:on|in) your|on (?:your|the) desktop|is ready|is done)\b")
+_PARTS = re.compile(r"(?i)\b(?:and|then|also|plus)\b|[,;]")  # a request that may have several parts
 # Muse must look for itself instead of sending the user.
 _NEEDLESS = re.compile(r"(?i)\b(?:upload|attach|provide|share|paste|send me)\b|\bwhere\b.*\b(?:saved|stored|located|is|find)\b|\bwhich (?:file|folder|document)\b|\b(?:file|folder) (?:name|path|location)\b|\bwhat (?:format|name|style)\b")
 
@@ -152,7 +167,9 @@ tools:
 - like example: make a new Word file that looks exactly like a Word file the user gave: same layout, fonts, tables and logo, with new words. target: the name of that example; use: the numbers of other materials with the new facts; name, place; details: everything that shall be different. The best way whenever they want "one like this" and the example is a Word file.
 - save given: save a picture or words that the user pasted as a file, just as they are. target: its title; name; place; kind pdf only if they say so.
 - table: make a new Excel or csv file from facts that stand in the materials or the request, also with sums, differences, shares and sorting of up to 40 rows. use, name, place, kind xlsx or csv; details: columns, rows, totals.
-- change: change a file that was made or named: shorter, longer, other language, added part. target: its name; use; details: what to change.
+- change: change something that is there already: a program, Word, Excel, PDF or text file, above all one under MADE BY YOU. Anything: shorter, other language, a new part, a new button, a row, a column, a sheet, a mistake in it, other colours or a new look. "Let me enter names", "I want to see ...", "it should ...", "it is too small" about a program mean: build that into it. target: its name; use; details: everything that shall change, complete.
+- open: open or start something you made, now or before. target: its name.
+- bring back: the version of something you made from before its last change. target: its name.
 - calculate: sums, counts, averages, rankings, filters, sorting, joining over the DATA of existing files with more than 40 rows or several tables (csv, Excel), or converting many files. target: the files; name, place, kind; details: the task, complete.
 - app: a small program with a window. use: data for it; name; details: what it shall do.
 - windows: anything with windows, sound, screen, folders, copying, moving, renaming, zipping, opening files or programs. target: one plain sentence, such as "Create a folder called Bills in documents" or "Open Summary.txt".
@@ -218,6 +235,7 @@ class Doer:
         self.materials = list(materials)
         around = f"TODAY: {datetime.now():%A %d %B %Y, %H:%M}" + (f"\n\nSAID BEFORE (finished; it only tells what words such as \"it\" or \"that\" in the new request mean):\n{context}" if context.strip() else "") + (f"\n\n{here}" if here.strip() else "")
         self._craft: str | None = None
+        self._done_to: dict[Path, set[str]] = {}  # what was changed for this request, and with which words
         self._language = meant.language if meant is not None else ""
         self._perfect = meant.perfect if meant is not None else ""
         wanted = Outcome(outcome=f"{goal} PERFECT WOULD BE: {self._perfect}"[:900], files=list(meant.files)) if meant is not None else self._vlm.ask(Outcome, _OUTCOME, f"{around}\n\nREQUEST: {goal}", self._stop, think=True)
@@ -268,6 +286,8 @@ class Doer:
             except PermissionError:
                 result = "DID NOT WORK: Windows does not allow that, or the file is open in a program"
             self._log.append(f"{move.tool} {move.target or move.name} -> {result}"[:700])
+            if move.tool in ("change", "open", "bring back") and "DID NOT WORK" not in result and meant is not None and not self._lacking(wanted) and not _PARTS.search(self._own_words):
+                return self._finished("" if move.tool == "change" else f"{result}.")  # one wish, done and tested: nothing is left to think about
         lacking = self._lacking(wanted)
         last = self._last_trouble()
         if not lacking and self.made:
@@ -311,12 +331,13 @@ class Doer:
             return f"{m.title}, the whole text: {text}" if len(text) <= room + 300 else f"{m.title}, {len(text)} letters, ALL of them are there when you write; here only its beginning: {text[:room]} ..."
         known = "\n".join(f"{i}. {shown(m)}" for i, m in enumerate(self.materials, 1)) or "none yet"
         files = "; ".join(f"{f.kind or 'any kind'} in {f.place or 'Documents'}{f' called {f.name}' if f.name else ''}" for f in wanted.files) or "none"
-        return (f"{around}\n\nREQUEST: {goal}\nOUTCOME: {wanted.outcome}\nNEW FILES ASKED FOR: {files}\n\nMATERIALS:\n{known}\n\nDONE SO FAR:\n"
+        before = self._t.made.listed(f"{goal} {self._own_words}") if self._t.made is not None else ""
+        return (f"{around}" + (f"\n\nMADE BY YOU, the newest first. You find, read, change and open these by their name:\n{before}" if before else "") + f"\n\nREQUEST: {goal}\nOUTCOME: {wanted.outcome}\nNEW FILES ASKED FOR: {files}\n\nMATERIALS:\n{known}\n\nDONE SO FAR:\n"
                 + ("\n".join(f"{i}. {entry}" for i, entry in enumerate(self._log, 1)) or "nothing yet"))
 
     def _forgotten(self) -> str:
         """Whether a part of the request was left out. Asked once, and only if it has several parts."""
-        if not re.search(r"(?i)\b(?:and|then|also|plus)\b|[,;]", self._goal) or self._tried.get("parts"):
+        if not _PARTS.search(self._goal) or self._tried.get("parts"):
             return ""
         self._tried["parts"] = 1
         seen = self._vlm.ask(Verdict, "You compare a request with what was really done. good: false only if one part of the request, such as a reminder, a copy, a second file or opening something, was not done at all. How well "
@@ -325,7 +346,7 @@ class Doer:
                              + (f"\n\nTHESE FILES ARE THERE NOW, finished and where they belong: {', '.join(p.name for p in self.made if p.exists())}" if self.made else ""), self._stop)
         if seen is not None and not seen.good:  # what was written is there, whatever somebody thinks of it
             asked = {w[:6] for w in re.findall(r"\w{4,}", seen.missing.lower())}
-            if any("is saved in" in entry and len(asked & {w[:6] for w in re.findall(r"\w{4,}", entry.lower())}) >= 0.5 * len(asked) for entry in self._log):
+            if any(("is saved in" in entry or "is changed" in entry) and len(asked & {w[:6] for w in re.findall(r"\w{4,}", entry.lower())}) >= 0.5 * len(asked) for entry in self._log):
                 return ""
         return "" if seen is None or seen.good else f"still to do: {seen.missing}"
 
@@ -351,14 +372,16 @@ class Doer:
         kept = " ".join(s for s in _sentences(said) if re.search(r"[.!?)\"]$", s) and numbers_fit(s, known))
         where = ""
         if self.made:
-            names = " and ".join(p.name for p in self.made[:3]) + (f" and {len(self.made) - 3} more" if len(self.made) > 3 else "")
+            names = " and ".join(p.stem if p.suffix == ".py" else p.name for p in self.made[:3]) + (f" and {len(self.made) - 3} more" if len(self.made) > 3 else "")
             where = f"{names} {'is' if len(self.made) == 1 else 'are'} {'changed' if set(self.made) <= self._changed else _spoken_place(self.made[-1].parent)}."
             kept = " ".join(s for s in _sentences(kept) if not (_PLACED.search(s) and not re.search(r"\d", s)) and not any(p.name.lower() in s.lower() for p in self.made))
         if any(m.path in self.made and REDACTED in m.text for m in self.materials):
             self._weak.append("one number looked secret to me, such as an account number, so I left a gap for it")
-        gaps = [g for m in self.materials if m.path in self.made for g in re.findall(r"\[([^\]\n\d]{3,40})\](?!\()", m.text) if g.strip() and f"[{g}]" != REDACTED]
+        gaps = [g for m in self.materials if m.path in self.made and m.path is not None and m.path.suffix.lower() not in (".py", ".html") for g in re.findall(r"\[([^\]\n\d]{3,40})\](?!\()", m.text) if g.strip() and f"[{g}]" != REDACTED]
         if gaps:
             kept = f"{kept} Please fill in: {', '.join(dict.fromkeys(gaps[:5]))}.".strip()
+        if self._changed:  # it looked at the file after its own change
+            kept = " ".join(s for s in _sentences(kept) if not re.search(r"(?i)\balready\b|\bno (?:further )?changes? (?:was|were|is|are)\b|\bnothing (?:had|has) to\b", s))
         weak = f" Please check: {'; '.join(self._weak[:2])}." if self._weak else ""
         if len(self.made) == 1:
             self._t.show(self.made[0])
@@ -369,8 +392,8 @@ class Doer:
         t = self._t
         if move.tool == "read":
             self._say(f"Reading {move.target}")
-            material = t.read(move.target)
-            return self._keep(material)
+            thing = self._thing(move.target)
+            return self._keep(t.read(str(thing.path)) if thing is not None and thing.path.is_file() else t.read(move.target))
         if move.tool == "read all":
             self._say(f"Looking for {move.target}")
             self._not_again(move.target)
@@ -428,6 +451,17 @@ class Doer:
             path = t.app(f"{self._goal}\n{move.details}" + (f"\n\n{shown}\nIf it is an example, arrange the parts as in it and use its measured colours." if shown else ""), [m.path for m in self._used(move) if m.path is not None])
             self.made.append(path)
             return f"built and tested: {path.name}"
+        if move.tool == "open":
+            thing = self._thing(move.target)
+            if thing is None or t.open_made is None:
+                raise Trouble(f"You have not made anything called {move.target}. Use windows to open other things")
+            return t.open_made(thing.path)
+        if move.tool == "bring back":
+            thing = self._thing(move.target)
+            if thing is None or t.made is None or not t.made.bring_back(thing.path):
+                raise Trouble(f"There is no earlier version of {move.target}: you have not changed it since it was made")
+            self._was_changed(thing.path)
+            return f"{thing.path.name} is again as it was before the last change"
         if move.tool == "windows":
             return t.windows(move.target)
         if move.tool == "program":
@@ -553,8 +587,8 @@ class Doer:
         strange = _strangers(text, f"{known} {datetime.now():%Y %m %d}")
         if strange:
             self._weak.append(f"I worked these numbers out myself: {', '.join(strange[:4])}")
-        if path not in self.made and not material.title.startswith("made just now"):
-            copy = Move(why="", tool="write", target="", place=str(path.parent), name=f"{path.stem} new version", kind="docx", use=[], details="")
+        if path not in self.made and not material.title.startswith("made just now") and (self._t.made is None or self._t.made.of(path) is None):
+            copy = Move.model_construct(why="", tool="write", target="", place=str(path.parent), name=f"{path.stem} new version", kind="docx", use=[], details="")
             return self._save(copy, "docx", model.save, text) + ". The original is untouched"
         before, fresh = path.read_bytes(), path.with_name(f"~{path.name}")
         fresh.unlink(missing_ok=True)
@@ -562,6 +596,8 @@ class Doer:
         if not text_of(fresh).strip():
             fresh.unlink()
             return ""
+        if self._t.made is not None:
+            self._t.made.keep_before(path)
         fresh.replace(path)
         self._t.undo(path.name, lambda: path.write_bytes(before) and None)
         material.text = text
@@ -789,44 +825,156 @@ class Doer:
         self.materials[-1].text = text_of(self.made[-1])
         return f"{told}. It holds: {self.materials[-1].text[:500]}"
 
+    def _thing(self, name: str) -> Thing | None:
+        """Something Douglas made that goes by this name."""
+        return self._t.made.find(name, self._vlm, self._stop) if self._t.made is not None and name.strip() else None
+
     def _change(self, move: Move) -> str:
-        """The file itself if Douglas made it or the user wants it changed; Word files of the user get a new version."""
-        material = next((m for m in reversed(self.materials) if m.path is not None and (move.target.lower() in m.path.name.lower() or m.path.stem.lower() in move.target.lower())), None) or self._t.read(move.target)
+        """What Douglas made is changed in its place and can be brought back; files of the user get a new version beside them."""
+        target = move.target.strip()
+        material = next((m for m in reversed(self.materials) if m.path is not None and target and (target.lower() in m.path.name.lower() or m.path.stem.lower() in target.lower())), None)
+        thing = self._t.made.of(material.path) if material is not None and material.path is not None and self._t.made is not None else self._thing(target)
+        if material is None and thing is not None and thing.path.is_file():
+            material = self._t.read(str(thing.path))
+        material = material or self._t.read(target)
         path = material.path
         if path is None or not path.exists():
-            raise Trouble(f"I do not find the file {move.target}")
+            raise Trouble(f"I do not find the file {target}")
+        if path.is_dir() and thing is not None:
+            path = thing.path
         kind = path.suffix.lower().lstrip(".")
-        if kind not in ("txt", "md", "docx", "html", "csv"):
-            raise Trouble(f"A {kind} file cannot be changed as a text. Make a new one, or use calculate for tables")
+        own = path in self.made or material.title.startswith("made just now") or thing is not None
         problem = filework.off_limits(path)
         if problem:
             raise Trouble(f"{path.name} {problem}")
-        if path not in self.made and not material.title.startswith("made just now") and not _MAY_CHANGE.search(self._goal):
+        spoken = thing is not None and any(w in self._goal.lower() for w in re.findall(r"\w{4,}", thing.name.lower()))
+        if path not in self.made and not material.title.startswith("made just now") and not spoken and not _MAY_CHANGE.search(f"{self._goal} {self._own_words}"):
             raise Trouble(f"The user did not ask to change {path.name}. Make a new file with write")
+        words = {w[:6] for w in re.findall(r"\w{4,}", (move.details or self._goal).lower())}
+        done = self._done_to.get(path)
+        if done is not None and len(words & done) >= 0.4 * min(len(words), len(done)):
+            raise Trouble(f"{path.name} was changed for this wish already, and it worked. Do what is still open in the request, or say done")
+        what = f"{move.details.strip() or self._goal}\n(The user's words: {self._own_words})"
+        if kind == "py":
+            if not own or self._t.change_program is None:
+                raise Trouble(f"{path.name} is a program that somebody else wrote. I only change programs that I made")
+            told = self._t.change_program(path, what)
+            self._was_changed(path)
+            self._done_to[path] = words
+            return told
+        if kind not in ("txt", "md", "docx", "html", "csv", "pdf", "xlsx"):
+            raise Trouble(f"I cannot change a {kind} file")
         self._say(f"Changing {path.name}")
         others = [m for m in self._used(move) if m.path != path] if move.use else []
-        if kind == "docx":
+        if kind == "xlsx":
+            told = self._change_book(path, what, others, own)
+            self._done_to[path] = words
+            return told
+        aim = self._vlm.ask(Aim, _AIM, f"THE FILE: {path.name}\nTHEY WANT: {what}", self._stop) if kind in ("docx", "pdf") else None
+        kept = design.kept_design(path) if kind in ("docx", "pdf") else None
+        if kind == "docx" and not (kept is not None and kept.fresh) and (aim is None or aim.look == "stays"):
             told = self._change_word(move, path, material, others)
             if told:
                 return told
-        text = self._compose(kind, move.details, others, old=material.text)
-        if kind == "docx" and path not in self.made and not material.title.startswith("made just now"):
-            copy = Move(why="", tool="write", target="", place=str(path.parent), name=f"{path.stem} new version", kind="docx", use=[], details="")
-            look = self._look(kind, text, move.details)
+        if kind == "docx" and not (kept is not None and kept.fresh):  # the words and their order as they stand in the file now
+            from core import readback
+            with contextlib.suppress(OSError, KeyError, ValueError, SyntaxError, zipfile.BadZipFile):
+                kept = design.Kept(readback.marked_text(path), (kept or readback.word_design(path) or design.Kept("", "", [], False)).style, [], True)
+        old = kept.text if kept is not None and kept.fresh and kept.text.strip() else material.text
+        text = old if aim is not None and not aim.words and kept is not None and kept.fresh else self._compose(kind, move.details or self._goal, others, old=old)
+        look = self._look_again(kind, path, old, text, what, kept, aim)
+        if not own:
+            copy = Move.model_construct(why="", tool="write", target="", place=str(path.parent), name=f"{path.stem} new version", kind=kind, use=[], details="")
             return self._save(copy, kind, lambda new: _put(new, kind, text, look), text) + ". The original is untouched"
-        before = path.read_bytes()
-        fresh = path.with_name(f"~{path.name}")
-        _put(fresh, kind, text, self._look(kind, text, move.details))
-        fresh.replace(path)
-        if not text_of(path).strip():
-            path.write_bytes(before)
-            raise Trouble("the changed file came out empty, so the old one is back")
-        self._t.undo(path.name, lambda: path.write_bytes(before) and None)
+        self._replace(path, lambda fresh: _put(fresh, kind, text, look))
+        self._done_to[path] = words
         material.text = text
+        return f"{path.name} is changed JUST NOW BY YOU, as it was asked ({move.details[:200]}), and was read back. Finished, do not change it again for the same wish"
+
+    def _look_again(self, kind: str, path: Path, old: str, text: str, what: str, kept: design.Kept | None, aim: Aim | None) -> design.Design | None:
+        """The look the file had; only what the user wants different about it is different."""
+        if kind not in ("docx", "pdf"):
+            return None
+        last = design.read_style(design.followed(kept.style, old, text)) if kept is not None else None
+        if last is None or aim is not None and aim.look == "new":
+            return self._look(kind, text, what)
+        if aim is not None and aim.look == "adjusted":
+            self._say("Changing its look")
+            return design.design_for(self._vlm, self._purpose(what), text, self._stop, None, f"The user wants this: {what}", last) or last
+        return last
+
+    def _was_changed(self, path: Path) -> None:
         if path not in self.made:
             self.made.append(path)
             self._changed.add(path)
-        return f"{path.name} is changed and was read back"
+
+    def _replace(self, path: Path, put: Callable[[Path], None]) -> None:
+        """A new file in the place of the old one, which comes back if the new one is empty or the user says undo."""
+        before, fresh = path.read_bytes(), path.with_name(f"~{path.name}")
+        fresh.unlink(missing_ok=True)
+        try:
+            put(fresh)
+            if not text_of(fresh).strip():
+                raise Trouble("the changed file came out empty, so the old one stays")
+            if self._t.made is not None:
+                self._t.made.keep_before(path)
+            fresh.replace(path)
+        except PermissionError as error:
+            raise Trouble(f"{path.name} is open in another program. Close it there, then I can change it") from error
+        finally:
+            fresh.unlink(missing_ok=True)
+        self._t.undo(path.name, lambda: path.write_bytes(before) and None)
+        self._was_changed(path)
+
+    def _change_book(self, path: Path, what: str, others: Sequence[Material], own: bool) -> str:
+        """Muse names the changes, code carries them out; what the user has filled in stays."""
+        from core import rework
+        try:
+            pages = rework.read_pages(path)
+        except (OSError, KeyError, ValueError, SyntaxError, zipfile.BadZipFile) as error:
+            raise Trouble(f"{path.name} cannot be read as a table") from error
+        if not pages or sum(len(p.rows) for p in pages) > rework.MOST:
+            raise Trouble(f"{path.name} {'holds no table that I understand' if not pages else 'is too large to be changed line by line. Use calculate'}")
+        from core import readback
+        kept = design.kept_design(path) or readback.book_design(path, pages)
+        sources = self._sources(others, what)
+        user, fault, fresh = f"TODAY: {datetime.now():%A %d %B %Y}\nTHEY WANT: {what}\n\n{sources}\n\nTHE WORKBOOK:\n{rework.in_lines(pages)}", "", pages
+        aim = self._vlm.ask(Aim, _AIM, f"THE FILE: {path.name}, an Excel workbook\nTHEY WANT: {what}", self._stop)
+        book = {p.name: p.rows for p in pages}
+        if aim is None or aim.words:
+            for attempt in range(3):
+                answer = self._vlm.compose(rework.HOW, user + (f"\n\nYOUR LAST ANSWER:\n{fault}" if fault else ""), self._stop) or ""
+                if self._stop():
+                    raise Trouble("It was stopped")
+                try:
+                    fresh = rework.changed(pages, answer)
+                    book = {p.name: p.rows for p in fresh}
+                    for page in fresh:
+                        _worked_out(Sheet(page.columns, [], name=page.name), book)
+                    break
+                except Exception as error:  # noqa: BLE001 - whatever is wrong with a change, it is told and corrected
+                    print(f"[douglas] once more, because {str(error)[:150]}", flush=True)
+                    if attempt == 2:
+                        raise Trouble(f"The change did not work out: {str(error)[:150]}") from error
+                    fault = f"{answer[:3000]}\nWRONG: {str(error)[:250]}\nGive all changes again, corrected."
+        parts = [design.Sheet(p.name, p.columns, p.rows, _shown(p.name, book), p.totals) for p in fresh]
+
+        def put(new: Path) -> None:
+            again = None if kept is None or aim is not None and aim.look == "new" else design.with_old_look(self._vlm, parts, [(p.title, p.note) for p in fresh], kept, self._purpose(what),
+                                                                                                           f"The user wants this: {what}" if aim is not None and aim.look == "adjusted" else "", self._stop)
+            if again is not None:
+                design.to_excel(new, again)
+            elif not design.save_tables(self._vlm, new, parts, self._purpose(what), self._stop, self._say, self._t.examples):
+                _put_table(new, parts)
+        if not own:
+            copy = Move.model_construct(why="", tool="table", target="", place=str(path.parent), name=f"{path.stem} new version", kind="xlsx", use=[], details="")
+            return self._save(copy, "xlsx", put, "") + ". The original is untouched"
+        self._replace(path, put)
+        told = text_of(path)
+        for m in self.materials:
+            if m.path == path:
+                m.text = told
+        return f"{path.name} is changed JUST NOW BY YOU, as it was asked ({what[:200]}), and was read back. Finished, do not change it again for the same wish. That is why it holds now: {told[:600]}"
 
 
 def _figures_in(text: str) -> list[str]:
@@ -862,6 +1010,7 @@ def _put(path: Path, kind: str, text: str, look: design.Design | None = None) ->
             raise Trouble("The PDF could not be made") from error
         if not made:
             raise Trouble("The PDF could not be made")
+        design.keep_design(path, text, (look or design.quiet()).source)
     elif kind == "txt":
         path.write_text(text.replace("\r\n", "\n") + "\n", "utf-8-sig", newline="\r\n")  # so that every editor shows ä and é
     else:

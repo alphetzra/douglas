@@ -338,9 +338,9 @@ class Conversation:
         """The last words of both, newest last."""
         return "\n".join(f"{turn.who.upper()}: {turn.text[:300]}" for turn in self.turns()[-6:] if not (for_web and turn.private))
 
-    def only_in_files(self, text: str, said_now: str = "") -> list[str]:
+    def only_in_files(self, text: str, said_now: str = "", names: str = "") -> list[str]:
         """Names and numbers in a text that are known from the user's files alone. They must not go online unseen."""
-        private = " ".join(turn.text for turn in self.turns() if turn.private)
+        private = " ".join([names, *(turn.text for turn in self.turns() if turn.private)])
         open_ = f"{said_now} {self.facts.text()} " + " ".join(turn.text for turn in self.turns() if not turn.private)
         words = dict.fromkeys(re.findall(r"\b[A-ZÄÖÜ][\w-]{2,}|\d[\d'’.,]*\d|\d{3,}", text[:1] + text[1:]))
         return [word for word in words if re.search(rf"(?<!\w){re.escape(word)}(?!\w)", private) and not re.search(rf"(?i)(?<!\w){re.escape(word)}(?!\w)", open_)]

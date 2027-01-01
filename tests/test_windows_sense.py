@@ -226,7 +226,8 @@ def test_what_the_user_rejects_is_no_example(tmp_path: Path) -> None:
 def test_study_happens_only_while_the_user_is_away(monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.setattr(away, "covers_monitor", lambda window: False)
     idle, studied = [10.0], []
-    study = AwayStudy(FakeDesktop(), studied.append, lambda: idle[0], lambda: "Paint")  # type: ignore
+    begun: list[str] = []
+    study = AwayStudy(FakeDesktop(), studied.append, lambda: idle[0], lambda: "Paint", begun.append)  # type: ignore
     assert not study.maybe() and studied == []
     idle[0] = config.AWAY_S + 1
     assert study.maybe() and studied == ["Paint"]
@@ -250,7 +251,7 @@ def test_study_ends_as_soon_as_the_user_is_back(monkeypatch: pytest.MonkeyPatch)
             time.sleep(0.01)
         stopped.append(INTERRUPT_EVENT.is_set())
 
-    AwayStudy(FakeDesktop(), study, lambda: idle[0], lambda: "Paint").maybe()  # type: ignore[arg-type]
+    AwayStudy(FakeDesktop(), study, lambda: idle[0], lambda: "Paint", lambda app: None).maybe()  # type: ignore[arg-type]
     assert stopped == [True] and not INTERRUPT_EVENT.is_set()
 
 

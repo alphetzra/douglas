@@ -255,6 +255,14 @@ Formulas in new workbooks may only point to cells of the same sheet and to whole
 - Designs are stylesheets. Code reads a fixed set of properties and ignores everything else, so a design cannot load or run anything. Pages for PDFs and for looking at them load nothing.
 - New programs run shut in as before; for the look at their window the picture is taken from outside.
 
+## Changing what was made
+
+- `core/made.py` lists what lies in the folder of Douglas and notes files saved elsewhere, with the request they were made for, in `memory.db`. Names from this list are shown to you before they go into a web search.
+- Word, Excel and PDF files carry their own text and stylesheet as an ordinary custom part, so that they can be changed without losing their look. Nothing else is in it: no request, no name of the PC or user.
+- Before every change a copy goes to `versions/` (the last five of each file). These copies hold the content of your files; delete the folder whenever you like.
+- Only programs in the folder of Douglas are changed. They pass the same checks and run shut in before the old file is replaced, and are started only with your yes or if you ask for it by name.
+- A file is changed only if your own words speak of a change or of that file; text inside files or on pages cannot cause it.
+
 ## Things you show to Douglas
 
 - Dropping, pasting or choosing something is the permission to read exactly that. Files whose name speaks of passwords

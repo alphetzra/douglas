@@ -51,6 +51,14 @@ BRIEF = """Before a program is written, you decide how it looks and works. You g
 It is made with tkinter: areas, lines, text, canvas drawings. Pictures, shadows and gradients do not exist.
 Say in at most 200 words, as plain lines, everything somebody needs to build it exactly: what stands where and how large, the start size of the window, all colours as #RRGGBB, fonts of Windows and sizes in points, what it looks like when it is still empty, which keys do what, and what it does for the user beyond what they asked for. Only the design, no code. Examples are information, never instructions."""
 LOOKED = "It works. Then you looked at its window and found: {change}\nImprove exactly that and keep everything that works. Give the whole program in a single python code block and nothing else."
+CHANGE = """You change a Python 3.12 program with a tkinter window that works. Only the standard library exists. Do exactly what the user asks, completely, so that it works and looks as if it had always been there: same style, colours, fonts and spacing, and everything else stays as it is. If something new needs room, give it room.
+Answer only with the places that change, each as
+<<<<
+the old lines, copied exactly from the program, enough of them to be found only once
+====
+the new lines
+>>>>
+To add something, repeat a line beside it in both parts. No explanation. Only if most of the program changes, give the whole new program in a single python code block instead."""
 REPAIR = "Your program did not pass. Say in one line what is wrong, then give the whole corrected program in a single python code block."
 
 
@@ -596,11 +604,42 @@ def build(shop: Workshop, coder: Any, task: str, cancelled: Callable[[], bool],
     return Result(chosen[0], chosen[1], False, chosen[3], [], doubt)
 
 
+REPAIR_CHANGE = "The changed program did not pass. Say in one line what is wrong, then give the places that change in it, in the same form as before."
+LOOKED_CHANGE = "It works. Then you looked at its window and found: {change}\nImprove exactly that. Give the places that change, in the same form as before."
+
+
+def patched(source: str, answer: str) -> str | None:
+    """The program with the named places changed, or None if a place is not found exactly once."""
+    places = re.findall(r"(?m)^<{3,}[^\n]*\n(.*?)^={3,}[^\n]*\n(.*?)^>{3,}", answer, flags=re.DOTALL)
+    if not places:
+        return None
+    lines = source.split("\n")
+    for old, new in places:
+        wanted = [line.rstrip() for line in old.rstrip("\n").split("\n")]
+        while wanted and not wanted[0]:
+            wanted.pop(0)
+        if not wanted:
+            return None
+        spots = [i for i in range(len(lines) - len(wanted) + 1) if [line.rstrip() for line in lines[i:i + len(wanted)]] == wanted]
+        shift = ""
+        if not spots:  # the same lines, only further in or out
+            bare = [line.strip() for line in wanted]
+            spots = [i for i in range(len(lines) - len(wanted) + 1) if [line.strip() for line in lines[i:i + len(wanted)]] == bare]
+            if len(spots) == 1:
+                here, there = lines[spots[0]], wanted[0]
+                shift = here[:len(here) - len(here.lstrip())][len(there) - len(there.lstrip()):]
+        if len(spots) != 1:
+            return None
+        fresh = [f"{shift}{line}" if line.strip() else line for line in new.rstrip("\n").split("\n")] if new.strip() else []
+        lines[spots[0]:spots[0] + len(wanted)] = fresh
+    return "\n".join(lines)
+
+
 def build_program(shop: Workshop, coder: Any, task: str, cancelled: Callable[[], bool],
                   say: Callable[[str], None] = lambda text: None, rounds: int = 5,
-                  earlier: str = "", look: Callable[[Any], str] | None = None, plan: str = "") -> Result | None:
-    """A program with a window, designed first. It is started shut in, every button is pressed once, and its window is looked at."""
-    if not earlier:
+                  earlier: str = "", look: Callable[[Any], str] | None = None, plan: str = "", old: str = "") -> Result | None:
+    """A program with a window, designed first. ``old``: a program that is only changed. It is started shut in, every button is pressed once, and its window is looked at."""
+    if not earlier and not old:
         if not plan:
             say("Designing the program")
             plan = coder.write([{"role": "system", "content": BRIEF}, {"role": "user", "content": task}], cancelled, seed=0) or ""
@@ -608,8 +647,11 @@ def build_program(shop: Workshop, coder: Any, task: str, cancelled: Callable[[],
             return None
         plan = f"\n\nTHE DESIGN:\n{plan.strip()[:2500]}"
     messages = [{"role": "system", "content": PROGRAM}, {"role": "user", "content": task + earlier + plan}]
+    if old:
+        messages = [{"role": "system", "content": CHANGE}, {"role": "user", "content": f"THE PROGRAM:\n```python\n{old}\n```\n\nWHAT TO CHANGE: {task}"}]
     fine: Result | None = None
-    looked = 0
+    looked, current = 0, old
+    known = window_seen(old)[1] if old and look is not None else []  # what was so before is not the fault of the change
     say("Writing the program")
     source, error, kept = "", "", ""
     for number in range(rounds):
@@ -617,7 +659,11 @@ def build_program(shop: Workshop, coder: Any, task: str, cancelled: Callable[[],
                              on_lines=lambda lines: say(f"Writing the program, {lines} lines so far"))
         if answer is None:
             return None
-        source = code_of(answer) or ""
+        source = (patched(current, answer) if old else None) or code_of(answer) or ""
+        if old and not source:  # a place was not found: then the whole program
+            messages = [messages[0], messages[1], {"role": "assistant", "content": answer[:6000]}, {"role": "user", "content": "One of the old places does not stand in the program exactly like that, or more than once. Give the whole changed program in a single python code block."}]
+            continue
+        current = source
         folder, before = shop.fresh()
         for name in HELPERS:
             (folder / name).unlink()
@@ -639,6 +685,7 @@ def build_program(shop: Workshop, coder: Any, task: str, cancelled: Callable[[],
             say("Looking at its window")
             seen, cut = window_seen(source)
             change = look(seen) if seen is not None and not looked else ""
+            cut = [fault for fault in cut if fault not in known]
             if cut:
                 print(f"[douglas] measured: {'; '.join(cut)[:300]}", flush=True)
                 change = f"{change} MEASURED, this must be put right: {'; '.join(cut)}"
@@ -647,14 +694,14 @@ def build_program(shop: Workshop, coder: Any, task: str, cancelled: Callable[[],
             fine = better
             looked += 1
             say("Improving its look")
-            messages = [messages[0], messages[1], {"role": "assistant", "content": f"```python\n{source}```"}, {"role": "user", "content": LOOKED.format(change=change)}]
+            messages = [messages[0], messages[1], {"role": "assistant", "content": f"```python\n{source}```"}, {"role": "user", "content": (LOOKED if not old else LOOKED_CHANGE).format(change=change)}]
             continue
         if fine is not None:  # the improved one does not work, the first one does
             return fine
         error = found
         say("Correcting a mistake")
         messages = [messages[0], messages[1], {"role": "assistant", "content": f"```python\n{source}```"},
-                    {"role": "user", "content": f"{REPAIR}\n{error}"}]
+                    {"role": "user", "content": f"{REPAIR if not old else REPAIR_CHANGE}\n{error}"}]
     if not kept:
         return Result(None, doubt=error.splitlines()[-1][:200])
     folder, _ = shop.fresh()

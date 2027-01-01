@@ -96,6 +96,7 @@ from core.vlm_client import (
     UseCommand, VLMClient, VLMError,
 )
 from core import shown
+from core.made import MadeBook
 from core.sheets import free_name
 from core.writing import compose, take_order
 from ui.island import Look
@@ -402,6 +403,8 @@ class Agent:
         self._asking = False  # waiting for an answer, so speech is no command
         self.hand: skillbook.Hand | None = None  # Windows' own functions
         self._read_at = -1e9  # when a file was last talked about
+        self._made_at = 0.0  # when something was made, changed or opened last
+        self.made: MadeBook | None = None  # everything Douglas has made, also before this start
         self._products: list[Path] = []  # files made since the start, so that "it" can be changed
         self.revive: Callable[[], None] = lambda: None  # starts the model server again if it is gone
         self._reading = False  # looking something up, which needs neither mouse nor keyboard
@@ -496,7 +499,7 @@ class Agent:
         steps = skillask.steps_for(self._vlm, goal, self._stopping, ", ".join(p.name for p in recent[:3]))
         if not steps or self._stopping():
             return None
-        if steps[0][0] in skillask._READING and self.talk is not None:  # "make it shorter" can be meant for the file itself
+        if self.talk is not None and (steps[0][0] in skillask._READING or (steps[0][0] != "put_it_back" or not self.hand.back) and self._about_made(goal)):  # "make it shorter" or "bigger" can be meant for the thing itself
             meant = self._sense(goal)
             if meant is not None and (meant.first == "make" or meant.files):
                 return None
@@ -603,6 +606,7 @@ class Agent:
             "left to me meanwhile. You can stop me at any time, and what I know by then stays. Shall I start?", config.ANSWER_TIMEOUT_S)
         if not skillbook._yes(answer):
             return "aborted" if ABORT_EVENT.is_set() else self._answer("Then I leave it for now.")
+        self.knowledge.look_again(app)
         began = time.monotonic()
         with self._practice(app) as window:
             if window is None:
@@ -1290,7 +1294,7 @@ class Agent:
         """Names and numbers that only stand in the user's files are shown to them before they go into a search."""
         if self.talk is None:
             return True
-        secret = self.talk.only_in_files(text, self._meant.said if self._meant is not None else text)
+        secret = self.talk.only_in_files(text, self._meant.said if self._meant is not None else text, self.made.listed(text, 40) if self.made is not None else "")
         return not secret or skillbook._yes(self._ask_first(f"I would look this up on the web: {text} But {_listed_words(secret[:3])} comes from your files. Is that fine?", config.ANSWER_TIMEOUT_S))
 
     def _find_out(self, goal: str) -> TaskResult:
@@ -1422,7 +1426,7 @@ class Agent:
         assert self.talk is not None
         said = self.talk.said()
         if self._sensed is None or self._sensed[0] != (goal, said):
-            meant = understand_wish(self._vlm, goal, said, self._stopping)
+            meant = understand_wish(self._vlm, goal, said, self._stopping, made=self.made.listed(goal, 10) if self.made is not None else "")
             if meant is None:
                 return None
             self._sensed = (goal, said), meant
@@ -1476,6 +1480,11 @@ class Agent:
         """Able to do a request from its beginning to its end."""
         return self.hand is not None and self.hand.mind is not None
 
+    def _what_i_made(self, about: str) -> str:
+        made = self.made.listed(about, 12) if self.made is not None else ""
+        return (f"WHAT YOU HAVE MADE FOR THEM, on this PC, the newest first:\n{made}\nYou can change and open each of these if they ask. What you cannot change is yourself, the assistant {config.ASSISTANT_NAME}: "
+                "its own program is only changed by its author.") if made else ""
+
     def _chat(self, said: str) -> TaskResult:
         """An answer in Douglas's own words, spoken while it is still being written."""
         assert self.talk is not None and self.reminders is not None
@@ -1490,7 +1499,7 @@ class Agent:
         try:
             upcoming = listed(self.reminders.upcoming(timedelta(days=2)), self.reminders.now())
             whole = self.talk.reply(self._vlm, said, self._stopping, say, upcoming, 
-                                    f"{self.recent.for_prompt()}\n{self._finds}".strip())
+                                    f"{self.recent.for_prompt()}\n{self._finds}\n{self._what_i_made(said)}".strip())
         finally:
             self._talking = False
         return "aborted" if whole is None and ABORT_EVENT.is_set() else "done"
@@ -1641,8 +1650,41 @@ class Agent:
         return (self.learner is not None and not self._dry_run and not self._stopping()
                 and not self.executor.ordered_something and self.learner.prepare(goal))
 
+    def _about_made(self, goal: str) -> bool:
+        """Whether a sentence may speak of something Douglas made: it was the last subject, or its name is in it."""
+        if self.made is None:
+            return False
+        if self._products and time.monotonic() - self._made_at < config.RECENT_S and re.search(r"(?i)\b(?:it|its|this|that|them|there)\b", goal):
+            return True
+        said = set(re.findall(r"\w{4,}", goal.lower()))
+        return any(len(said & (words := set(re.findall(r"\w{4,}", thing.name.lower())))) >= min(2, len(words)) for thing in self.made.all()[:60] if re.search(r"\w{4,}", thing.name))
+
+    def _open_made(self, goal: str) -> TaskResult | None:
+        """"Open the bill splitter" means the program Douglas made, if there is one of that name."""
+        wanted = re.fullmatch(r"(?i)\W*(?:please |can you |could you |now )*(?:open|start|run|launch)(?: up)? (?:the |my |your |our )?(.{3,70}?)(?: (?:again|please|for me|that you made))*\W*", goal)
+        thing = self.made.find(wanted[1]) if wanted is not None and self.made is not None and not self._dry_run and not self._practising else None
+        if thing is None:
+            return None
+        self._task = goal
+        if thing.is_program:
+            self._start_program(thing.path)
+        else:
+            self._show_file(thing.path)
+        if self.talk is not None:
+            self.talk.add("user", goal)
+        self._products = [*[p for p in self._products if p != thing.path], thing.path]
+        self._made_at = time.monotonic()
+        text = f"{thing.name} is {'started' if thing.is_program else 'open'}."
+        if self.talk is not None:
+            return self._answer(text)
+        self.report(text, aloud=True, look="done")
+        return "done"
+
     def _do_at_once(self, goal: str) -> TaskResult | None:
         """A simple command such as "scroll down" needs neither a look nor a thought."""
+        opened = self._open_made(goal)
+        if opened is not None:
+            return opened
         steps = instant_steps(goal)
         if not steps or self._dry_run or self._practising:
             return None
@@ -2591,6 +2633,11 @@ class Agent:
         if done.stopped:
             return "aborted" if ABORT_EVENT.is_set() else "cancelled"
         self._products += [path for path in done.files if path not in self._products]
+        if done.files:
+            self._made_at = time.monotonic()
+        if self.made is not None:
+            for path in done.files:
+                self.made.note(path, goal)
         hand.touched, hand.copied = done.files or hand.touched, False
         if done.files:
             sources = [m.path for m in worker.materials if m.path is not None and m.path not in done.files]
@@ -2775,6 +2822,18 @@ class Agent:
                 raise skillbook.Trouble(f"That did not work on the screen ({result})")
             return "done on the screen"
 
+        def change_program(path: Path, what: str) -> str:
+            return self._change_program(path, what)
+
+        def open_made(path: Path) -> str:
+            if path.suffix.lower() != ".py":
+                self._show_file(path)
+                return f"{path.name} is open"
+            if not re.search(r"(?i)\b(?:open|start|run|launch|show|use|play|try)\b", self._task) and not self.gate.request(f"Start the program {path.stem}?"):
+                return f"{path.stem} was not started, because the user did not want that"
+            self._start_program(path)
+            return f"{path.stem} is started"
+
         def remind(text: str) -> str:
             if self.reminders is None:
                 raise skillbook.Trouble("Reminders are switched off")
@@ -2797,7 +2856,7 @@ class Agent:
             if path.is_file() and path.suffix.lower() in _OPENS:
                 self._show_file(path)
         return doer.Tools(read, gather, find, listed, web, offers, calculate, app, windows, program, remind,
-                          lambda question: self._ask_first(question, config.ANSWER_TIMEOUT_S), place, lambda what, back: hand.back.append((what, back)), show, self._handed_over, self._tell_result, self._best_way, self._best_examples)
+                          lambda question: self._ask_first(question, config.ANSWER_TIMEOUT_S), place, lambda what, back: hand.back.append((what, back)), show, self._handed_over, self._tell_result, self._best_way, self._best_examples, self.made, change_program, open_made)
 
     def _build(self, goal: str, way: jobs.Way, data: Path | None = None, app: bool = False) -> TaskResult | None:
         """Finished files or a small program. None if another way suits the request better. ``data`` becomes part of a program."""
@@ -2893,8 +2952,47 @@ class Agent:
             shop.close()
             if asked_coder:  # it is loaded for a longer time again, or loaded at all if it is another model
                 threading.Thread(target=self._vlm.warm_up, name="model loading", daemon=True).start()
+        if self.made is not None:
+            self.made.note(path, goal)
         self._present(path, is_program, name)
         return "done"
+
+    def _change_program(self, path: Path, what: str) -> str:
+        """A program that Douglas made, changed in its place. It is tested first; if it does not pass, the old one stays."""
+        if self.builder is None or not self.builder.available():
+            raise skillbook.Trouble("I cannot change programs at the moment")
+        source = path.read_text("utf-8")
+        data = [p for p in sorted(path.parent.iterdir()) if p.suffix.lower() in (".csv", ".tsv") and p.name in source]
+        try:
+            shop = workshop.Workshop(copy_files(data)[0])
+        except (OSError, ValueError) as error:
+            raise skillbook.Trouble(f"I cannot use its data: {error}") from error
+        self._building = True
+        began = time.monotonic()
+        try:
+            self.report(f"Changing {path.stem}", look="think")
+            result = workshop.build_program(shop, self.builder, what, self._stopping, lambda text: self.report(f"{text} ...", look="work"), look=lambda seen: "", old=source)
+        finally:
+            self._building = False
+            shop.close()
+            threading.Thread(target=self._vlm.warm_up, name="model loading", daemon=True).start()
+        if result is None or self._stopping():
+            raise skillbook.Trouble("It was stopped, and the program is as it was")
+        if not result.sure or not result.program.strip():
+            raise skillbook.Trouble(f"The changed program did not pass the tests ({result.doubt}), so the old one stays")
+        if result.program.strip() == source.strip():
+            raise skillbook.Trouble("Nothing in the program had to change for that")
+        before = path.read_bytes()
+        if self.made is not None:
+            self.made.keep_before(path)
+        path.write_text(result.program, "utf-8")
+        if self.hand is not None:
+            self.hand.back.append((path.stem, lambda: path.write_bytes(before) and None))
+        self._last_build = LastBuild(what, path.stem, result.program, data, True, time.monotonic())
+        print(f"[douglas] changed in {time.monotonic() - began:.0f} s: {path}", flush=True)
+        if config.IS_WINDOWS and self.gate.request(f"Start {path.stem}, as it is now? The change was tested shut in."):
+            self._start_program(path)
+        return f"the program {path.stem} is changed and passed the test: {result.checks[0] if result.checks else 'it starts'}. If it is still open, it shows the change after it was closed and started again"
 
     def _files_for(self, task: str, last: LastBuild | None) -> tuple[jobs.Need, list[Path]] | TaskResult:
         """What is wanted and which files belong to it. Asks unless the request names them."""
@@ -3728,6 +3826,7 @@ def main() -> int:
     if isinstance(desktop, WindowsDesktop):
         from core.winparts import Parts
         agent.enable_windows(skillbook.Hand(Parts(desktop, SystemInput().hotkey), desktop, agent.gate.request, known_folders, agent._stopping))
+        agent.made = MadeBook(lambda: [documents_folder(), documents_folder().parent / "Apex"])  # Apex: its name until 2027
         agent.enable_reading(filemind.Mind(vlm, filemind.Library(lambda: [p for n, p in known_folders().items() if n in ("downloads", "documents", "desktop")])))
     if config.BUILD_MODE:
         agent.enable_building(Coder(), Shelf())

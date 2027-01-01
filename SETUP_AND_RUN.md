@@ -467,6 +467,26 @@ How it works:
 - Douglas asks one question at most, and only for something that stands in no file. Gaps such as [date] are named at the end.
 - If something is not on this PC, it says so after a short search instead of trying on and on.
 
+## Changing what Douglas made
+
+Douglas knows everything it has made: all in Documents, Douglas (and Apex, its old name), and files it saved elsewhere. Also after a restart. Examples:
+
+- "What have you made for me?", "Open the bill splitter"
+- "Add a reset button to the bill splitter", "Let me enter a name for each friend", "The result is too small"
+- "Add a category Books to my expense tracker", "Add a column VAT of 8.1 percent"
+- "Make the menu blue instead of red", "Replace the tiramisu with panna cotta", "Correct 324 to 323 in the sales report"
+
+How it works:
+
+- **Only what you name changes.** In a program only the needed lines are changed, then every button is tested again. If that fails, the old program stays.
+  In a workbook your rows, formulas and entries stay; a Word or PDF file keeps its look.
+- **Time:** about 10 to 30 seconds for a small change, up to a minute for a larger one in a program.
+- **Bring it back:** "undo that", or later "bring back the old version of the menu". The last five versions of each are kept in `versions/` on this PC.
+- Close a file in Word or Excel before it is changed. A program that is open shows the change after you start it again.
+- **Your own files** are never overwritten: you get "... new version" beside the original. In a complicated Excel file, pictures, pivot tables and special formats do not
+  come along into the new version.
+- Programs that somebody else wrote, and Douglas itself, are not changed.
+
 ## Build mode: things made for you
 
 Just say what you want. You do not have to choose a mode. Examples:
@@ -526,6 +546,10 @@ After a failed or poor task it works out what it was missing and, with your perm
 new, empty window before it tries again. While practising it never does anything that would need your
 approval, never closes the program and never enters another one. A task that already pressed a button
 such as Order or Send is never repeated.
+
+**While you are away** (no mouse or keyboard for 4 minutes) it studies the programs you use most, at most one in 20 hours and each at most twice. As soon
+as you are back it stops, and goes on later where it was. That a program has no official manual online is remembered for two months. "Learn the
+application Google Chrome" always starts it anew. `LEARN_WHILE_AWAY = False` in `config.py` switches it off.
 
 When it is stuck it searches without asking and only shows you the search words. Set
 `ASK_BEFORE_SEARCH = True` in `config.py` if you want to confirm them.
