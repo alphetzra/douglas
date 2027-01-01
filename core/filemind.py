@@ -18,7 +18,7 @@ from typing import Annotated, Any, Literal
 
 from pydantic import BaseModel, ConfigDict, Field
 
-from core import sums, winfacts
+from core import sums, tidy, winfacts
 from core.filetext import DOCUMENTS, PICTURES, READABLE, Reader, many, scans
 from core.filework import off_limits
 from core.lookup import _norm
@@ -168,11 +168,6 @@ class Pick(_Form):
 class Seen(_Form):
     shows: str = Field(max_length=300)
     written: str = Field(max_length=1500)
-
-
-class Topics(_Form):
-    folders: list[Annotated[str, Field(min_length=2, max_length=40)]] = Field(min_length=1, max_length=8)
-    where: list[int] = Field(max_length=120)
 
 
 class Names(_Form):
@@ -392,29 +387,14 @@ class Mind:
             return Understood(said if said and not reply.in_the_file else "That is not in the file.", points if said else [], found=False, text=text)
         return Understood(said, points, text=text)
 
-    # Order by meaning
-    def topics(self, paths: Sequence[Path], stop: Stop, say: Say = lambda text: None, wish: str = "") -> dict[str, list[Path]]:
-        """Fair names for folders, and which file belongs into which."""
-        abouts: list[tuple[Path, str]] = []
-        for start in range(0, len(paths), 8):
-            if stop():
-                return {}
-            part = list(paths[start:start + 8])
-            say(f"I look into {min(start + 8, len(paths))} of {len(paths)} files")
-            cards = "\n\n".join(f"{i}. {self._card(p, (), 420, stop)}" for i, p in enumerate(part, 1))
-            reply = self._vlm.ask(Fits, "files: one entry for each number. about: what the file is and belongs to, in at most 14 words. fits: \"surely\"." + _EXACT, f"FILES:\n{cards}", stop)
-            told = {f.number: f.about for f in reply.files} if reply is not None else {}
-            abouts += [(p, told.get(i, p.name)) for i, p in enumerate(part, 1)]
-        listed = "\n".join(f"{i}. {p.name}: {about}" for i, (p, about) in enumerate(abouts, 1))
-        reply = self._vlm.ask(Topics, f"Sort files into folders as a tidy person would. {f'The user wants: {wish}. ' if wish else ''}folders: 2 to 8 short names in English for real subjects of these files, such as "
-                              "Invoices, Statistics course or Travel, no file kinds and at most one \"Other\". where: for each file in the order of the list the number of its folder, counted from 1; one number for "
-                              "every file, none left out.", f"{len(abouts)} FILES:\n{listed}", stop, think=True)
-        if reply is None or len(reply.where) != len(abouts):
-            return {}
-        groups: dict[str, list[Path]] = {}
-        for (path, _), number in zip(abouts, reply.where):
-            groups.setdefault(reply.folders[number - 1] if 0 < number <= len(reply.folders) else "Other", []).append(path)
-        return groups
+    # Order and names by meaning
+    def words(self, path: Path) -> str:
+        """What stands in a file, without looking at pictures; secrets blacked out."""
+        return "" if _private(path) or off_limits(path) else scrub(self.library.text(path))
+
+    def in_order(self, folder: Path, files: Sequence[Path], stop: Stop, say: Say = lambda text: None, wish: str = "", know_how: str = "", before: tidy.Plan | None = None) -> tidy.Plan | None:
+        """A structure for a folder and a place for each of its files."""
+        return tidy.plan(self._vlm, folder, files, self.words, lambda path: self.read(path, stop), stop, say, wish, know_how, before)
 
     def names(self, paths: Sequence[Path], stop: Stop, say: Say = lambda text: None) -> dict[Path, str]:
         """A telling name for each file, made only of words that stand in it."""

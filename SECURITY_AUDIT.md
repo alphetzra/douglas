@@ -121,6 +121,7 @@ approve the exact search words.
 
 1. **Child processes and native libraries are outside the Python socket lock.** Use the firewall
    rules in `SETUP_AND_RUN.md`, step 5. Without them, the air-gap covers only Douglas's Python code.
+   The rules cover Ollama and Douglas's private Python, not Chrome and not other programs you let it start.
 2. **Approved commands run with your user rights.** The `workspace/` limit applies to the file
    tools, not to a program you approve. Read the command before pressing `Y`.
 3. **Web chat and web mail.** Enter in a browser tab is only caught if the focused field or button

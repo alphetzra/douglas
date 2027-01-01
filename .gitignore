@@ -19,6 +19,7 @@ facts*.txt
 # downloaded separately
 models/
 .venv/
+/python/
 
 __pycache__/
 .pytest_cache/

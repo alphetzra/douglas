@@ -16,7 +16,7 @@ from pathlib import Path
 from typing import Any
 
 import config
-from core import filework, winfacts as facts
+from core import filework, tidy, winfacts as facts
 from core.apps import find_app
 from core.windows_pages import PAGES
 from core.winparts import Box, Win
@@ -88,6 +88,7 @@ class Hand:
         self.mind: Any = None  # reads files and knows what they are about
         self.ask: Callable[[str], str] = lambda question: ""  # a harmless question to the user
         self.say: Callable[[str], None] = lambda text: None  # what is being done
+        self.know_how: Callable[[str], str] = lambda work: ""  # how the best do a kind of work
         self.reading: list[Path] = []  # the files that were just talked about
         self.context = ""  # what was said before
         self.copied = False  # whether those are copies, so that the originals could be meant as well
@@ -1561,6 +1562,9 @@ def _yes(answer: str) -> bool:
     return re.match(r"(?i)^\W*(?:yes|yeah|yep|right|correct|exactly|sure|ok(?:ay)?|that'?s (?:it|right|the one)|go(?: ahead)?|do it|please do|fine)\b", answer) is not None
 
 
+_YES_BUT = re.compile(r"(?i)^\W*(?:yes|yeah|yep|ok(?:ay)?|sure|fine|no|nope|stop|cancel|don'?t|leave (?:it|them|everything)|please|do it|go ahead|thanks?|thank you|move them|as it is|where (?:it|they) (?:is|are)|all|[\s,.!])+")
+
+
 def _may_read(hand: Hand) -> None:
     """Reading everything is something else than reading one file, so it is asked once."""
     if hand.mind is None:
@@ -1730,39 +1734,39 @@ def _open_document(hand: Hand, ask: Ask) -> Told:
     return Told(f"{file.name} is open")
 
 
-@skill("tidy_folder", 14, "sort the files of a folder into subfolders by what they are about (place: the folder; text: how, if the user says so)", "Sort my downloads by topic")
+@skill("tidy_folder", 14, "put all files of a folder in order, in a fitting structure of folders and subfolders, by what they are about (place: the folder; text: how, if the user says so)", "Organise my downloads")
 @_files
 def _tidy(hand: Hand, ask: Ask) -> Told:
     folder = _where(hand, ask.place or ask.folder)
-    files = [p for p in filework._entries(folder) if p.is_file()]
+    files, unfinished = tidy.loose(folder)
     if len(files) < 2:
         raise Trouble(f"There is nothing to sort in {folder.name}")
-    if len(files) > 100:
-        files = sorted(files, key=lambda p: -p.stat().st_mtime)[:100]
-        hand.say("There are many, so I begin with the newest 100")
-    groups = hand.mind.topics(files, hand.stop, hand.say, ask.text if ask.text.lower() != (ask.place or ask.folder).lower() else "")
-    if not groups:
-        raise Trouble("I could not find a good order for them")
-    plan = "; ".join(f"{name}: {len(paths)}, such as {paths[0].name}" for name, paths in groups.items())
-    if not _yes(hand.ask(f"I would make {len(groups)} folders in {folder.name}. {plan}. Shall I move {len(files)} files like that?")):
+    wish = ask.text if ask.text.lower() != (ask.place or ask.folder).lower() else ""
+    know_how = hand.know_how("putting a large folder of mixed personal files in order") if len(files) > 30 else ""
+    made: tidy.Plan | None = None
+    for _ in range(5):  # the user may change the plan as often as they like, within reason
+        made = hand.mind.in_order(folder, files, hand.stop, hand.say, wish, know_how, made)
+        if made is None:
+            raise Trouble("I stopped, nothing was moved" if hand.stop() else "I could not find a good order for them. Nothing was moved")
+        answer = hand.ask(f"{tidy.in_words(made, folder)}. Shall I move them, or what shall be different?").strip()
+        other = _YES_BUT.sub("", answer).strip(" ,.!")
+        if _yes(answer) and len(other.split()) < 3:
+            break
+        if len(other.split()) < 3:
+            return Told("I leave everything where it is")
+        wish = f"{wish}. {answer}".strip(". ")
+    else:
         return Told("I leave everything where it is")
-    moved: list[tuple[Path, Path]] = []
-    new: list[Path] = []
-
-    def back() -> None:
-        for old, now in moved:
-            if now.exists() and not old.exists():
-                filework._windows_does(1, [now], [old])
-        for path in new:
-            if path.is_dir() and not any(path.iterdir()):
-                path.rmdir()
-    hand.back.append(("the files", back))
-    for name, paths in groups.items():
-        target = folder / filework.good_name(name)
-        if not target.is_dir():
-            new.append(filework.make_folder(folder, name))
-        moved += filework.bring(paths, target, copy=False)
-    return Told(f"{len(moved)} files are in {len(groups)} folders", [(name, f"{len(paths)}: {', '.join(p.name for p in paths[:3])}") for name, paths in list(groups.items())[:7]])
+    moved, new, stayed = tidy.carry_out(made, folder)
+    hand.back.append(("the files", lambda: tidy.take_back(moved, new)))
+    hand.made += new
+    rows: dict[str, str] = {}
+    for top, count in made.main().most_common():
+        below = [f"{place.partition('/')[2]} {n}" for place, n in sorted(made.counts().items()) if place.startswith(f"{top}/")]
+        rows[top] = tidy.so_many(count) + (f": {', '.join(below)}" if below else "")
+    left = len(stayed) + len(made.unplaced)
+    rest = (f". {left} stayed where they are, because they are open or fit nowhere" if left else "") + (f". {unfinished} still loading, so I left them" if unfinished else "")
+    return Told(f"{tidy.so_many(len(moved))} {'are' if len(moved) != 1 else 'is'} in order now, in {len(rows)} main folder{'s' if len(rows) > 1 else ''}{rest}", list(rows.items())[:12])
 
 
 @skill("name_files", 14, "give files telling names from what is in them (text: which ones, or these; place: the folder)", "Give these scans proper names")

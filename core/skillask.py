@@ -102,13 +102,15 @@ def mended(step: Step, goal: str) -> Step:
         change["text"] = step.folder or (step.place if step.skill == "open_folder" else "") or (goal if step.skill in ("windows_tool", "settings_page", "quick_panel", "shortcut", "default_printer") else "")
     if step.skill == "compare_files" and not step.text.strip():
         change["text"] = goal
+    if step.skill == "tidy_folder":  # how it shall be sorted stands in the user's own words
+        change["text"] = goal
     return step.model_copy(update=change) if change else step
 
 
 def doubt(step: Step, goal: str) -> str:
     """Why a step must not be done: something in it was never said."""
     said, needs = goal.lower(), BOOK[step.skill].needs
-    if step.skill == "tidy_folder" and re.search(r"\bby (?:the )?(?:date|day|month|year|size|name|type|ending|extension|kind)\b", said):
+    if step.skill == "tidy_folder" and not re.search(r"\b(?:in|into|make|create|with)\b[^.]*\b(?:sub)?folders\b|\borgani[sz]e\b", said) and re.search(r"\bby (?:the |file |their )*(?:date|day|month|year|size|name|type|ending|extension|kind)\b", said):
         return "that is an order by facts, not by meaning"
     clear = _CLEAR.get(step.skill)
     if clear and not re.search(clear, said):

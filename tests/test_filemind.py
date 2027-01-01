@@ -205,18 +205,6 @@ def test_all_of_a_kind_are_shown_before_they_move(home: Any) -> None:
     assert "Only one fits: scan_0012.txt" in home.asked[-1]
 
 
-def test_sorting_by_topic_and_back(home: Any) -> None:
-    home.muse.answers[filemind.Topics] = filemind.Topics(folders=["Flat", "Private"], where=[2, 2, 1])
-    before = sorted(p.name for p in home.downloads.iterdir())
-    home.answers.append("no")
-    assert BOOK["tidy_folder"].do(home.hand, Ask(place="downloads")).text == "I leave everything where it is"
-    assert sorted(p.name for p in home.downloads.iterdir()) == before
-    assert BOOK["tidy_folder"].do(home.hand, Ask(place="downloads")).text == "3 files are in 2 folders"
-    assert (home.downloads / "Flat" / "scan_0012.txt").exists()
-    BOOK["put_it_back"].do(home.hand, Ask())
-    assert sorted(p.name for p in home.downloads.iterdir()) == before
-
-
 def test_names_are_made_only_of_what_is_written(home: Any) -> None:
     home.muse.answers[filemind.Names] = filemind.Names(names=["Boat trip 2031", "Mietvertrag Brunner"])
     names = home.mind.names([home.downloads / "notes.txt", home.downloads / "scan_0012.txt"], lambda: False)
@@ -248,6 +236,9 @@ def test_a_question_about_two_files_just_read() -> None:
 def test_order_by_date_is_no_order_by_meaning() -> None:
     assert understood("Sort my downloads by date", skill="tidy_folder", place="downloads") is None
     assert understood("Sort my downloads by topic", skill="tidy_folder", place="downloads") is not None
+    assert understood("Sort my downloads by file type", skill="tidy_folder", place="downloads") is None
+    found = understood("Sort my downloads by file type into folders", skill="tidy_folder", place="downloads")
+    assert found[0][1].text == "Sort my downloads by file type into folders"  # how stands in their own words
 
 
 @pytest.mark.parametrize("text,yes", [("all pdf files", False), ("these pictures", False), ("all invoices", True), ("my rental contract", True), ("the last download", False)])

@@ -259,7 +259,7 @@ def _listed(paths: Sequence[Path]) -> str:
 
 
 def _plain_python() -> str:
-    """The Python that is installed on this PC, not the one inside Douglas."""
+    """Plain Python without Douglas's packages. After SETUP_AND_RUN.md this is the private, blocked copy."""
     return str(Path(sys.base_prefix) / "pythonw.exe")
 
 
@@ -470,6 +470,7 @@ class Agent:
         self.hand = hand
         hand.ask = lambda question: self._ask_first(question, config.ANSWER_TIMEOUT_S)
         hand.say = lambda text: self.report(text, look="work")
+        hand.know_how = self._best_way
 
     def enable_reading(self, mind: filemind.Mind) -> None:
         """Douglas may read the user's files and know what they are about. All of them only after a yes."""

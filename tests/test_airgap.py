@@ -92,7 +92,8 @@ def test_main_locks_before_any_other_import() -> None:
 
 def test_source_contains_only_loopback_urls_and_no_unsafe_calls() -> None:
     files = [p for p in config.ROOT.rglob("*.py")
-             if not {".venv", "tests"} & set(Path(p).relative_to(config.ROOT).parts)]
+             if not {".venv", "tests"} & set(Path(p).relative_to(config.ROOT).parts)
+             and Path(p).relative_to(config.ROOT).parts[0] != "python"]  # the private copy of Python itself
     assert len(files) >= 10
     for path in files:
         source = path.read_text(encoding="utf-8")

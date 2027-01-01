@@ -29,8 +29,15 @@ nested folders. Run all commands below from that folder.
 
 ## 2. Python environment
 
+Douglas gets its own private copy of Python in the folder `python`. The firewall rules in step 5 block only
+this copy, so your other Python projects keep their internet access. Nothing is downloaded for this.
+
 ```powershell
-py -3.12 -m venv .venv
+$base = py -3.12 -c "import sys; print(sys.base_prefix)"; robocopy $base .\python /E /XD "$base\Doc" "$base\Scripts" "$base\Lib\site-packages" __pycache__ /NFL /NDL /NJH /NP
+```
+
+```powershell
+.\python\python.exe -m venv .venv
 ```
 
 ```powershell
@@ -140,11 +147,14 @@ Get-ChildItem "$env:LOCALAPPDATA\Programs\Ollama" -Recurse -Filter *.exe | ForEa
 ```
 
 ```powershell
-New-NetFirewallRule -DisplayName "Douglas: block base Python" -Direction Outbound -Action Block -Program (& .\.venv\Scripts\python.exe -c "import sys; print(sys._base_executable)")
+Get-ChildItem .\python\python.exe, .\python\pythonw.exe | ForEach-Object { New-NetFirewallRule -DisplayName "Douglas: block private $($_.Name)" -Direction Outbound -Action Block -Program $_.FullName }
 ```
 
-The second rule also stops `pip` for that Python version. Disable the `Douglas:` rules when you want
-to update anything.
+The second command blocks only Douglas's private Python: Douglas itself and the programs it builds. Your installed
+Python is not touched. Disable the `Douglas:` rules while you update Douglas's packages or Ollama, and run the first
+command again after an Ollama update, because new program files have no rule yet.
+
+Not covered: Chrome, which Douglas uses for the web, and other programs that you let Douglas start.
 
 ## 6. Run
 
@@ -407,11 +417,15 @@ Click the island or press Ctrl+Space and just talk. Douglas answers aloud and yo
   If several files fit, it asks which one. Folders of Windows, of programs and hidden ones are off limits.
 - **Understanding your files.** Douglas reads PDF, Word, Excel, PowerPoint, notes, mails, web pages, pictures and scans, and knows what they are about.
   Ask as you would ask a person: "how much notice do I have to give in my rental contract?", then "and may I have a cat?". "Where is the bill from the
-  dentist?", "what does this PDF say?", "compare the two offers", "copy my work contract to the desktop", "sort my downloads by topic", "give these scans
+  dentist?", "what does this PDF say?", "compare the two offers", "copy my work contract to the desktop", "organise my downloads", "give these scans
   proper names". The names of the files do not matter. Every answer shows the words of the file that prove it. "This" is the file you selected in File
   Explorer or have open. Long files: Douglas reads the telling places first; say "read all of it" for every part.
   The first time it asks whether it may read your documents. All of them take about ten seconds. What it read stays in memory only and is gone when Douglas
   closes. Delete `may_read_files.txt` to take the permission back.
+- **Putting a folder in order.** "Organise my downloads" thinks of folders and subfolders for everything that lies there and finds a place for every file,
+  also for hundreds. Your own folders are used where they fit and otherwise left alone. Douglas tells you the plan first; say "yes", "no", or what shall be
+  different, such as "yes, but put everything about studying into one folder". "By file type" and "into folders by year" work too. "Put it back" undoes
+  all of it until Douglas closes. Open files, downloads that are not finished and folders of projects stay as they are. About 250 files take under two minutes.
 - **Reminders**: "remind me tomorrow at nine to call the bank", "set a timer for ten minutes", "what are my reminders",
   "cancel the reminder about the bank". They are spoken also while the microphone is off, but only while Douglas runs.
   Missed ones are told at the next start.
