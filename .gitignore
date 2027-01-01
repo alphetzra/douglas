@@ -1,0 +1,24 @@
+# private data of whoever runs Douglas
+*.db
+*.sqlite
+memory_backup*
+knowledge/
+jobs/
+workspace/
+manuals/
+voice.txt
+may_read_files.txt
+problems.txt
+scenes.json
+services*.json
+reminders*.json
+watches*.json
+facts*.txt
+
+# downloaded separately
+models/
+.venv/
+
+__pycache__/
+.pytest_cache/
+*.pyc
