@@ -18,13 +18,13 @@ from typing import Any, Literal, get_args
 
 from pydantic import BaseModel, ConfigDict, Field, create_model
 
-from core import design, filework
+from core import board, consent, design, filework
 from core.filetext import PICTURES, text_of
 from core.inspire import Examples
 from core.made import MadeBook, Thing
 from core.privacy_guard import REDACTED
 from core.scout import numbers_fit
-from core.skillbook import Trouble, _yes
+from core.skillbook import Trouble
 from core.understand import Understood, WantedFile
 from core.vlm_client import VLMClient
 
@@ -32,7 +32,7 @@ MOVES = 16  # steps for one request at most
 _ROOM = 27_000  # letters of materials for one text
 KINDS = ("txt", "md", "docx", "pdf", "xlsx", "csv", "html")
 Kind = Literal["", "txt", "md", "docx", "pdf", "xlsx", "csv", "html"]
-Tool = Literal["read", "read all", "find", "list", "web", "compare offers", "write", "like example", "save given", "table", "change", "calculate", "app", "open", "bring back", "windows", "program", "remind", "ask", "answer", "done", "give up"]
+Tool = Literal["read", "read all", "find", "list", "web", "compare offers", "write", "like example", "save given", "table", "change", "calculate", "app", "open", "bring back", "windows", "program", "remind", "show", "ask", "answer", "done", "give up"]
 
 
 class _Form(BaseModel):
@@ -132,6 +132,8 @@ class Tools:
     made: MadeBook | None = None  # what Douglas has made before
     change_program: Callable[[Path, str], str] | None = None
     open_made: Callable[[Path], str] | None = None
+    show_board: Callable[[board.Board], bool] | None = None  # in the window of Douglas
+    think: Callable[[str, str], None] = lambda what, more: None  # remembers a thought, so that the user can see it
 
 
 _NOT_ITS_JOB = re.compile(r"(?i)\b(?:saved?|saving|desktop|file (?:type|format)|(?:word|text|excel|txt|pdf|docx) file|\.(?:txt|docx|pdf)|no translation)\b")
@@ -175,6 +177,7 @@ tools:
 - windows: anything with windows, sound, screen, folders, copying, moving, renaming, zipping, opening files or programs. target: one plain sentence, such as "Create a folder called Bills in documents" or "Open Summary.txt".
 - program: work inside a program on the screen, such as filling in a form or typing into an open mail. target: the task, complete.
 - remind: target: the reminder with its time.
+- show: show something in your own window: a graph of how things hang together or follow one another, a chart, a simple table, a list of points, or several of them. use: the numbers of the materials it is made from; details: what it shall show and in which form. Take it if they want to see, be shown, draw or picture something, and instead of answer whenever the eye understands it better than the ear: many things, a comparison, figures over time, steps, connections. It is no file; if they want a file, write or table makes it.
 - ask: ask the user something only they can know and without which the result would be useless, such as the day of the party for an invitation. target: ONE short question, in the words you say to them. Not for style, names of files, or whether to go on. Look in their files first: names, addresses and dates often stand there. Never ask for files, their content or their place.
 - give up: ONLY when the file it is about is not on this PC, or nothing at all was found. Never because sources disagree or a detail is missing. details: why, in one short sentence.
 - answer: you know enough and tell them aloud what they wanted to know. Only if they want to know something and not a file. details: the points that matter with their names, the decision first. Always give what was found; never only a question or a condition.
@@ -286,6 +289,9 @@ class Doer:
             except PermissionError:
                 result = "DID NOT WORK: Windows does not allow that, or the file is open in a program"
             self._log.append(f"{move.tool} {move.target or move.name} -> {result}"[:700])
+            self._t.think(move.why or f"{move.tool} {move.target or move.name}", (f"Shown in the window: {self._seen_there}" if move.tool == "show" and "DID NOT WORK" not in result else result.replace("DID NOT WORK: ", "That did not work: "))[:260])
+            if move.tool == "show" and "DID NOT WORK" not in result and not self._lacking(wanted) and not self._forgotten():
+                return self._finished(self._seen_there)  # they see it, so there is not much to say
             if move.tool in ("change", "open", "bring back") and "DID NOT WORK" not in result and meant is not None and not self._lacking(wanted) and not _PARTS.search(self._own_words):
                 return self._finished("" if move.tool == "change" else f"{result}.")  # one wish, done and tested: nothing is left to think about
         lacking = self._lacking(wanted)
@@ -314,6 +320,8 @@ class Doer:
             out = [name for name in out if name != "like example"]
         if wanted.files or not self._log and not self.materials:
             out = [name for name in out if name != "answer"]
+        if getattr(self._t, "show_board", None) is None:
+            out = [name for name in out if name != "show"]
         if not any(m.item is not None for m in self.materials):
             out = [name for name in out if name != "save given"]
         if not self._lacking(wanted):
@@ -464,6 +472,8 @@ class Doer:
             return f"{thing.path.name} is again as it was before the last change"
         if move.tool == "windows":
             return t.windows(move.target)
+        if move.tool == "show":
+            return self._show(move)
         if move.tool == "program":
             return t.program(move.target)
         if move.tool == "remind":
@@ -478,6 +488,24 @@ class Doer:
             return "no answer, so decide sensibly"
         self.materials.append(Material(f"the user's answer to: {move.target[:80]}", answer))
         return f"they said: {answer}"
+
+    def _show(self, move: Move) -> str:
+        """Something to look at, made from the materials, in the window of Douglas."""
+        used = self._used(move)
+        self._say("I draw it for you")
+        known = "\n\n".join(f"{m.title}:\n{m.text[:_ROOM // max(1, len(used))]}" for m in used)
+        made = board.composed(self._vlm, f"{self._goal}\n{move.details}", known, self._stop, general=not used)
+        if made is None:
+            raise Trouble("There was nothing to show")
+        page, sure = made
+        if not sure:
+            self._weak.append("I worked out some of the figures in the window myself")
+        assert self._t.show_board is not None
+        if not self._t.show_board(page):
+            raise Trouble("The window does not open. Tell them instead")
+        self._seen_there = page.intro or page.title
+        self.materials.append(Material(f"shown in your window: {page.title}", board.as_words(page), private=any(m.private for m in used)))
+        return f"they see it in your window now: {page.title}"
 
     def _not_again(self, wish: str) -> None:
         """What is not there is not there in other words either."""
@@ -527,7 +555,7 @@ class Doer:
         """Words of something handed over may be looked up, but the user sees them first. Words of other files never."""
         if not any(m.given and word in m.text for m in self.materials) or any(m.private and not m.given and word in m.text for m in self.materials):
             return False
-        return _yes(self._t.ask(f"I would look this up on the web: {question}. Some of these words come from what you gave me. Is that fine?"))
+        return consent.agreed(self._t.ask, lambda q, answer, proposed: consent.plain(answer) or consent.judge(self._vlm, q, answer, proposed, self._stop), f"I would look this up on the web: {question}. Some of these words come from what you gave me. Is that fine?")
 
     def _like(self, move: Move) -> str:
         """The example with new words. Only the words change, so it looks the same."""

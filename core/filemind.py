@@ -396,6 +396,10 @@ class Mind:
         """A structure for a folder and a place for each of its files."""
         return tidy.plan(self._vlm, folder, files, self.words, lambda path: self.read(path, stop), stop, say, wish, know_how, before)
 
+    def changes(self, made: tidy.Plan, wish: str, stop: Stop) -> bool:
+        """Changes a plan as the user wants it; False if that needs a new one."""
+        return tidy.changed(self._vlm, made, wish, stop)
+
     def names(self, paths: Sequence[Path], stop: Stop, say: Say = lambda text: None) -> dict[Path, str]:
         """A telling name for each file, made only of words that stand in it."""
         found: dict[Path, str] = {}

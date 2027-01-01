@@ -529,6 +529,6 @@ def test_the_time_to_answer_starts_after_the_question_was_spoken() -> None:
     ABORT_EVENT.clear()
     until = time.monotonic() + 0.5
     agent = SimpleNamespace(_answer_time=0.2, _overlay=SimpleNamespace(typing=False), utterances=queue.Queue(),
-                            is_speaking=lambda: time.monotonic() < until, report=lambda *a, **k: None, tray=Tray())
+                            is_speaking=lambda: time.monotonic() < until, report=lambda *a, **k: None, tray=Tray(), _asks_in_window=False, window=None)
     threading.Timer(0.6, lambda: agent.utterances.put("the list")).start()
     assert Agent._wait_for_answer(agent) == "the list"  # type: ignore[arg-type]

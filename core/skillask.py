@@ -63,7 +63,7 @@ _SMALL = frozenset("the and all files file folder folders selected these this he
 # What cannot be undone needs its own clear word, whatever the model thinks.
 _CLEAR = {"shut_down": r"shut\b.*\bdown|(?:turn|switch|power)\b.*\boff\b.*\b(?:pc|computer|machine)|power off", "restart": r"restart|reboot", "sign_out": r"sign\b.*\bout|log\b.*\b(?:off|out)",
           "empty_bin": r"(?:empty|clear|clean)\b.*\b(?:bin|trash)", "force_close": r"force|kill|frozen|froze|freez|hang|hung|not respond|doesn'?t (?:respond|react)|stuck|end\b", "sleep": r"sleep|standby|suspend",
-          "clean_temporary": r"clean|temp|junk|rubbish|free up", "restart_taskbar": r"taskbar|explorer|start menu", "lock": r"\block\b", "close_program": r"close|quit|exit|shut", "forget_scene": r"forget|delete|remove",
+          "clean_temporary": r"clean|temp|junk|rubbish|free up", "restart_taskbar": r"taskbar|explorer|start menu", "show_thoughts": r"thought|think|thinking|reason|step|why|how did you", "lock": r"\block\b", "close_program": r"close|quit|exit|shut", "forget_scene": r"forget|delete|remove",
           "close_desktop": r"close|remove|delete", "delete_files": r"delete|remove|throw|bin|trash|get rid", "open_newest": r"(?=.*\b(?:open|show|start)\b).*\b(?:last|latest|newest|recent\w*|just|download\w*)\b", "hungriest_programs": r"\b(?:eat|us|tak|need|hog|full|fill)\w*\b.*\b(?:memory|ram)|(?:memory|ram)\b.*\b(?:used?|full|usage|eaten)", "newest_files": r"file|download|document|picture|photo"}
 
 

@@ -80,11 +80,16 @@ class MadeBook:
     def _versions(self, path: Path) -> Path:
         return self._path.parent / "versions" / hashlib.sha256(str(path).lower().encode()).hexdigest()[:20]
 
+    @staticmethod
+    def _next(folder: Path, suffix: str) -> Path:
+        """A name that is later than all others, also if the clock of Windows has not moved on yet."""
+        return folder / f"{max([time.time_ns(), *(int(p.stem) + 1 for p in folder.iterdir() if p.stem.isdigit())])}{suffix}"
+
     def keep_before(self, path: Path) -> None:
         """A copy of something before it is changed, so that it can be brought back, also days later. The last five stay."""
         folder = self._versions(path)
         folder.mkdir(parents=True, exist_ok=True)
-        shutil.copyfile(path, folder / f"{time.time_ns()}{path.suffix}")
+        shutil.copyfile(path, self._next(folder, path.suffix))
         for old in sorted(folder.iterdir())[:-5]:
             old.unlink(missing_ok=True)
 
@@ -98,7 +103,7 @@ class MadeBook:
         path.write_bytes(kept[-1].read_bytes())
         kept[-1].unlink()
         if now:
-            (folder / f"{time.time_ns()}{path.suffix}").write_bytes(now)
+            self._next(folder, path.suffix).write_bytes(now)
         return True
 
     def all(self) -> list[Thing]:

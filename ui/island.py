@@ -754,12 +754,12 @@ class Island:
         entries: list[tuple[int, str]] = []
         if self._talks:
             entries = [(1, "Stop listening\tCtrl+Space" if self._rest == "listen" else "Talk\tCtrl+Space"), (0, ""),
-                       (3, "Show Douglas files…"), (4, "Show Douglas a part of the screen…"), (0, "")]
+                       (3, "Show Douglas files…"), (4, "Show Douglas a part of the screen…"), (0, ""), (5, "See what Douglas thinks"), (0, "")]
         chosen = self._menu([*entries, (2, "Quit Douglas")], x, y)
         if chosen in (3, 4):
             self._fetch(shown.choose_files if chosen == 3 else shown.cut_from_screen)
         elif chosen:
-            self.on_event("toggle" if chosen == 1 else "quit", "")
+            self.on_event({1: "toggle", 5: "thoughts"}.get(chosen, "quit"), "")
 
     def _menu(self, entries: Sequence[tuple[int, str]], x: int, y: int) -> int:
         """Windows' own small menu. The number of what was chosen, 0 for nothing and for a line."""

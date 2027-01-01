@@ -16,8 +16,9 @@ from pathlib import Path
 from typing import Any
 
 import config
-from core import filework, tidy, winfacts as facts
+from core import consent, filework, tidy, winfacts as facts
 from core.apps import find_app
+from core.board import Board, Table
 from core.windows_pages import PAGES
 from core.winparts import Box, Win
 
@@ -89,11 +90,20 @@ class Hand:
         self.ask: Callable[[str], str] = lambda question: ""  # a harmless question to the user
         self.say: Callable[[str], None] = lambda text: None  # what is being done
         self.know_how: Callable[[str], str] = lambda work: ""  # how the best do a kind of work
+        self.judge: consent.Judge = lambda question, answer, proposed: consent.plain(answer) or consent.Meaning(means="unclear", wish="", reply="")
+        self.show: Callable[[Board], bool] = lambda board: False  # in the window; whether there is one
+        self.think: Callable[[str, str], None] = lambda what, more: None  # remembers a thought for the user to see
+        self.thoughts: Callable[[], Board | None] = lambda: None  # what was thought and done for the last request
+        self.plan: tuple[Path, frozenset[Path], tidy.Plan, float] | None = None  # shown, but not answered yet
         self.reading: list[Path] = []  # the files that were just talked about
         self.context = ""  # what was said before
         self.copied = False  # whether those are copies, so that the originals could be meant as well
         self.given: list[Path] = []  # handed over with the present request: that is what "this" means
         self.touched: list[Path] = []  # what "it" and "them" mean after something was done with files
+
+    def agrees(self, question: str, proposed: str = "") -> bool:
+        """Whether the user says yes, in whatever words."""
+        return consent.agreed(lambda q: self.ask(q), self.judge, question, proposed)
 
     # Finding windows
     def windows(self, name: str) -> list[Win]:
@@ -822,7 +832,7 @@ def _which(hand: Hand, ask: Ask) -> list[Path]:
             return found
     if hand.mind is not None and _describes(ask.text):
         hit = _by_meaning(hand, ask.text, places if ask.place or ask.folder else [])
-        if _yes(hand.ask(f"You mean {hit.path.name} in {hit.path.parent.name}: {hit.about.rstrip('.')}. Is that right?")):
+        if hand.agrees(f"You mean {hit.path.name} in {hit.path.parent.name}: {hit.about.rstrip('.')}. Is that right?"):
             return [hit.path]
         raise Trouble("Then tell me a little more about it")
     return _nothing(ask)
@@ -1558,20 +1568,13 @@ def _describes(text: str) -> bool:
     return any(word not in _PLAIN_WORDS and len(word) > 2 for word in re.findall(r"\w+", text.lower()))
 
 
-def _yes(answer: str) -> bool:
-    return re.match(r"(?i)^\W*(?:yes|yeah|yep|right|correct|exactly|sure|ok(?:ay)?|that'?s (?:it|right|the one)|go(?: ahead)?|do it|please do|fine)\b", answer) is not None
-
-
-_YES_BUT = re.compile(r"(?i)^\W*(?:yes|yeah|yep|ok(?:ay)?|sure|fine|no|nope|stop|cancel|don'?t|leave (?:it|them|everything)|please|do it|go ahead|thanks?|thank you|move them|as it is|where (?:it|they) (?:is|are)|all|[\s,.!])+")
-
-
 def _may_read(hand: Hand) -> None:
     """Reading everything is something else than reading one file, so it is asked once."""
     if hand.mind is None:
         raise Trouble("I cannot read files at the moment")
     if config.READ_FILES_OK.exists():
         return
-    if not _yes(hand.ask("For that I have to read the documents in your folders. It happens only on this PC, nothing is sent or written down, and I forget it when I close. May I do that from now on?")):
+    if not hand.agrees("For that I have to read the documents in your folders. It happens only on this PC, nothing is sent or written down, and I forget it when I close. May I do that from now on?"):
         raise Trouble("Then I leave your files unread")
     config.READ_FILES_OK.write_text(f"Allowed on {datetime.now():%Y-%m-%d %H:%M}. Delete this file to take it back.\n", "utf-8")
 
@@ -1592,7 +1595,7 @@ def _all_by_meaning(hand: Hand, wish: str, folder: Path) -> list[Path] | None:
     if not hits:
         raise Trouble(f"I have looked into every file in {folder.name}, and none is {wish}")
     names = "; ".join(f"{h.path.name}, {h.about.rstrip('.')}" for h in hits[:6]) + (f"; and {len(hits) - 6} more" if len(hits) > 6 else "")
-    if not _yes(hand.ask(f"These {len(hits)} fit: {names}. Shall I take them?" if len(hits) > 1 else f"Only one fits: {names}. Shall I take it?")):
+    if not hand.agrees(f"These {len(hits)} fit: {names}. Shall I take them?" if len(hits) > 1 else f"Only one fits: {names}. Shall I take it?"):
         raise Trouble("Then I leave them")
     return [h.path for h in hits]
 
@@ -1742,24 +1745,51 @@ def _tidy(hand: Hand, ask: Ask) -> Told:
     if len(files) < 2:
         raise Trouble(f"There is nothing to sort in {folder.name}")
     wish = ask.text if ask.text.lower() != (ask.place or ask.folder).lower() else ""
-    know_how = hand.know_how("putting a large folder of mixed personal files in order") if len(files) > 30 else ""
-    made: tidy.Plan | None = None
-    for _ in range(5):  # the user may change the plan as often as they like, within reason
-        made = hand.mind.in_order(folder, files, hand.stop, hand.say, wish, know_how, made)
+    know_how = hand.know_how("putting a large folder of mixed personal files in order") if len(files) > 30 and hand.plan is None else ""
+    before: tidy.Plan | None = None
+    made, here = None, frozenset(files)
+    if hand.plan is not None and hand.plan[:2] == (folder, here) and time.monotonic() - hand.plan[3] < config.RECENT_S:
+        made = hand.plan[2]  # it was shown a while ago and is still right
+    question, hand.plan = "", None
+    for _ in range(20):  # the user may ask and change as often as they like
         if made is None:
-            raise Trouble("I stopped, nothing was moved" if hand.stop() else "I could not find a good order for them. Nothing was moved")
-        answer = hand.ask(f"{tidy.in_words(made, folder)}. Shall I move them, or what shall be different?").strip()
-        other = _YES_BUT.sub("", answer).strip(" ,.!")
-        if _yes(answer) and len(other.split()) < 3:
+            made = hand.mind.in_order(folder, files, hand.stop, hand.say, wish, know_how, before)
+            if made is None:
+                raise Trouble("I stopped, nothing was moved" if hand.stop() else "I could not find a good order for them. Nothing was moved")
+            hand.think("Why this structure", made.why)
+            for one in made.folders:
+                if one.path in made.counts():
+                    hand.think(f"{one.path}, {tidy.so_many(made.counts()[one.path])}", one.holds)
+        seen = hand.show(Board(f"A structure for {folder.name}", [tidy.as_tree(made, folder)], made.why or f"{tidy.so_many(len(made.places))} get a place. Click a folder to see what goes into it. Nothing is moved before you say so.",
+                               [("Move the files", "yes"), ("Leave it as it is", "no")], "Say or write what shall be different", "structure"))
+        if not question:
+            question = (f"I have a place for {tidy.so_many(len(made.places))} in {folder.name}. The window shows you the structure" if seen else tidy.in_words(made, folder)) + ". Shall I move them, or what shall be different?"
+        answer = hand.ask(question).strip()
+        if not answer:
+            hand.plan = folder, here, made, time.monotonic()
+            return Told("I got no answer, so nothing was moved. I keep the plan: ask me again and I show it at once")
+        meant = hand.judge(question, answer, made.tree())
+        if meant.means == "yes":
             break
-        if len(other.split()) < 3:
-            return Told("I leave everything where it is")
-        wish = f"{wish}. {answer}".strip(". ")
+        if meant.means == "no":
+            return Told("Okay, I leave everything where it is")
+        if meant.means == "change":
+            hand.say("I change the plan")
+            question = ""
+            if not hand.mind.changes(made, meant.wish, hand.stop):
+                wish, before, made = f"{wish}. {meant.wish}".strip(". "), made, None
+        else:
+            question = f"{meant.reply} Shall I move them?" if meant.reply else "I did not understand that. Shall I move the files as the plan shows, yes or no? Or tell me what shall be different."
     else:
-        return Told("I leave everything where it is")
+        return Told("I leave everything where it is for now")
+    if not made.places:
+        return Told("Then there is nothing to move")
     moved, new, stayed = tidy.carry_out(made, folder)
     hand.back.append(("the files", lambda: tidy.take_back(moved, new)))
     hand.made += new
+    done = tidy.as_tree(made, folder)
+    done.edit = None
+    hand.show(Board(f"{folder.name} is in order", [done], f"{tidy.so_many(len(moved))} moved. You can take it all back until I am closed.", [("Put everything back", "put it back")], "Ask or say what comes next", "structure"))
     rows: dict[str, str] = {}
     for top, count in made.main().most_common():
         below = [f"{place.partition('/')[2]} {n}" for place, n in sorted(made.counts().items()) if place.startswith(f"{top}/")]
@@ -1767,6 +1797,16 @@ def _tidy(hand: Hand, ask: Ask) -> Told:
     left = len(stayed) + len(made.unplaced)
     rest = (f". {left} stayed where they are, because they are open or fit nowhere" if left else "") + (f". {unfinished} still loading, so I left them" if unfinished else "")
     return Told(f"{tidy.so_many(len(moved))} {'are' if len(moved) != 1 else 'is'} in order now, in {len(rows)} main folder{'s' if len(rows) > 1 else ''}{rest}", list(rows.items())[:12])
+
+
+@skill("show_thoughts", 12, "show in a window what you, the assistant, thought and did step by step for the last request", "Show me your thoughts")
+def _show_thoughts(hand: Hand, ask: Ask) -> Told:
+    board = hand.thoughts()
+    if board is None:
+        raise Trouble("I have not done anything yet that I could tell my thoughts about")
+    if not hand.show(board):
+        return Told(board.title, [(head, more) for head, more in getattr(board.parts[0], "items", [])][-8:])
+    return Told("These were my thoughts")
 
 
 @skill("name_files", 14, "give files telling names from what is in them (text: which ones, or these; place: the folder)", "Give these scans proper names")
@@ -1780,7 +1820,9 @@ def _name_files(hand: Hand, ask: Ask) -> Told:
     if not names:
         return Told("Their names are good already, or I cannot tell from what is in them")
     plan = "; ".join(f"{p.name} becomes {name}" for p, name in list(names.items())[:6]) + (f"; and {len(names) - 6} more" if len(names) > 6 else "")
-    if not _yes(hand.ask(f"{plan}. Shall I name them like that?")):
+    if hand.show(Board("New names", [Table(["Now", "Then"], [[p.name, f"{name}{p.suffix}"] for p, name in names.items()])], "Made from what stands in the files.", [("Use these names", "yes"), ("Leave them", "no")], name="names")):
+        plan = f"I have better names for {tidy.so_many(len(names))}. The window shows them"
+    if not hand.agrees(f"{plan}. Shall I name them like that?"):
         return Told("I leave the names")
     done: list[tuple[Path, Path]] = []
     hand.back.append(("the names", lambda: [now.rename(old) for old, now in reversed(done) if now.exists() and not old.exists()]))

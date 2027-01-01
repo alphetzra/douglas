@@ -222,6 +222,7 @@ SPEECH_HOLD_S: Final[float] = 12.0  # longest pause for something that turns out
 DOUBLE_ESC_WINDOW_S: Final[float] = 0.4
 MAX_QUESTIONS: Final[int] = 3  # how often Douglas may ask you something per task
 QUICK_ANSWER_S: Final[float] = 25.0  # then Douglas starts with its own suggestion
+BOARD_WAIT_S: Final[float] = 600.0  # how long it waits after the last touch of a plan in the window
 ANSWER_TIMEOUT_S: Final[float] = 60.0  # how long it listens for a spoken answer
 CONFIRM_TIMEOUT_S: Final[float] = 30.0
 CONFIRM_ARM_DELAY_S: Final[float] = 0.6

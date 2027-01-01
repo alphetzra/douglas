@@ -35,12 +35,13 @@ from core.airgap import SecurityError
 from core.app_map import NOT_MAPPED, AppMaps, Command
 from core.apps import InstalledApp, app_in_goal, app_to_open_early, find_app
 from core.browser import BrowserUnavailable, GuestBrowser, Page
+from core.board import Board, Points, Words
 from core.build import engine as workshop
 from core.build import jobs
 from core.build.coder import Coder
 from core.build.shelf import Job, Shelf, copy_files
 from core.control import CONTROL, HandsOn, intent_of
-from core import adviser, bestway, design, doer, feeling, helpers, inquiry, inspire, filemind, filework, sums, lookup, mishaps, scout, skillask, skillbook, services, webdata
+from core import adviser, bestway, consent, design, doer, feeling, helpers, inquiry, inspire, filemind, filework, sums, lookup, mishaps, scout, skillask, skillbook, services, webdata
 from core.away import STUDIED, AwayStudy, seconds_away
 from core.craft import (
     SEEN_PROMPT, Craft, Review, Seen, WorkPlan, assess, feedback, is_simple_shape, look_at, make_plan, plan_text, review,
@@ -101,6 +102,7 @@ from core.sheets import free_name
 from core.writing import compose, take_order
 from ui.island import Look
 from ui.overlay import Overlay
+from ui.window import Window
 
 TaskResult = Literal["done", "aborted", "cancelled", "error", "step_limit", "stuck",
                      "previewed", "below_standard", "unchecked"]
@@ -448,6 +450,9 @@ class Agent:
         self._sensed: tuple[tuple[str, str], Understood] | None = None
         self._find_names: list[str] = []
         self._data: tuple[Path, float] | None = None  # what was last found on the web, as a file
+        self.window: Any = None  # where Douglas shows graphs, tables and plans
+        self._asks_in_window = False  # a plan is shown there and waits for an answer
+        self._thoughts: list[tuple[str, list[tuple[str, str]]]] = []  # of the last requests, in memory only
         self.hush: Callable[[], None] = lambda: None
         self.quitting = threading.Event()  # set by "Quit Douglas" on the island
 
@@ -471,6 +476,10 @@ class Agent:
         hand.ask = lambda question: self._ask_first(question, config.ANSWER_TIMEOUT_S)
         hand.say = lambda text: self.report(text, look="work")
         hand.know_how = self._best_way
+        hand.judge = self._meaning
+        hand.show = self.show_board
+        hand.think = self.think
+        hand.thoughts = self._thoughts_board
 
     def enable_reading(self, mind: filemind.Mind) -> None:
         """Douglas may read the user's files and know what they are about. All of them only after a yes."""
@@ -484,6 +493,47 @@ class Agent:
                 except Exception as error:
                     mishaps.note(error, "reading the documents")
             threading.Thread(target=early, name="documents", daemon=True).start()
+
+    # Douglas's own window
+    def show_board(self, board: Board) -> bool:
+        """Shows something to look at. False if there is no window here."""
+        if self.window is None:
+            return False
+        self._asks_in_window = bool(board.actions) and board.actions[0][1] == "yes"
+        self.window.show(board)
+        return True
+
+    def _meaning(self, question: str, answer: str, proposed: str = "") -> consent.Meaning:
+        return consent.judge(self._vlm, question, answer, proposed, self._stopping)
+
+    def _agrees(self, question: str) -> bool:
+        return consent.agreed(lambda q: self._ask_first(q, config.ANSWER_TIMEOUT_S), self._meaning, question)
+
+    def think(self, what: str, more: str = "") -> None:
+        """Remembers a thought or a step, so that the user can see how Douglas came to something."""
+        if self._thoughts:
+            steps = self._thoughts[-1][1]
+            what, more = privacy_guard.scrub(what).strip(), privacy_guard.scrub(more).strip()
+            if what and what not in ("Let me think", "Reading", "Thinking") and (not steps or steps[-1][0] != what):
+                steps.append((what, more))
+                del steps[:-60]
+                if self.window is not None and self._busy:
+                    board = self._thoughts_board(now=True)
+                    if board is not None:
+                        self.window.update(board)
+
+    def _thoughts_board(self, now: bool = False) -> Board | None:
+        past = [(goal, steps) for goal, steps in (self._thoughts[-1:] if now else self._thoughts) if steps]
+        if not now and self._busy and past and past[-1][0] == self._task:  # the request to show them is no thought itself
+            past = past[:-1] or past
+        if not past:
+            return None
+        goal, steps = past[-1]
+        return Board("What I thought", [Points(list(steps), numbered=True)], f"For: {goal}", name="thoughts", hint="Ask me about it")
+
+    def show_thoughts(self) -> None:
+        board = self._thoughts_board(now=self._busy) or Board("What I thought", [Words("Nothing yet. Ask me for something and I show here how I get to it.")], name="thoughts")
+        self.show_board(board)
 
     def _windows_skill(self, goal: str) -> TaskResult | None:
         """Done at once and checked, or None if the book does not cover all of the request for certain."""
@@ -605,7 +655,7 @@ class Agent:
             f"I will learn {app} thoroughly. First I read all its menus and its official manual. If there is none, I read many guides and every word of the best videos, in separate Chrome windows. Only the "
             "name of the program and of its features go online. Then I write small helper programs and try each of them out in a window of its own. That takes about 15 to 40 minutes, and the PC should be "
             "left to me meanwhile. You can stop me at any time, and what I know by then stays. Shall I start?", config.ANSWER_TIMEOUT_S)
-        if not skillbook._yes(answer):
+        if not answer or self._meaning("Shall I start?", answer).means != "yes":
             return "aborted" if ABORT_EVENT.is_set() else self._answer("Then I leave it for now.")
         self.knowledge.look_again(app)
         began = time.monotonic()
@@ -840,6 +890,8 @@ class Agent:
         text = privacy_guard.scrub(text)
         print(f"[douglas] {text}", flush=True)
         self._doing, self._look = privacy_guard.scrub(shown) or text, look
+        if look in ("work", "think") and self._busy and not re.search(r"\d+ of \d+", text):
+            self.think(text)
         if not (CONTROL.held and self._busy and look in ("work", "think")):
             self._overlay.show(look, self._doing)
         if aloud:
@@ -887,6 +939,8 @@ class Agent:
             self.on_abort()
         elif kind == "resume":
             CONTROL.release()
+        elif kind == "thoughts":
+            self.show_thoughts()
         elif kind == "text" and self._busy and not self._asking:
             self.steer(text)
         elif kind == "text":
@@ -1045,6 +1099,7 @@ class Agent:
             self.talk.apart = False
         self._said, self._way, self._outcome, self._last_words = False, None, "", ""
         self._task = goal
+        self._thoughts = [*self._thoughts[-4:], (privacy_guard.scrub(goal), [])]
         try:
             result = self._run(goal)
             if result in ("stuck", "step_limit", "error") and self._look_it_up(goal):
@@ -1296,7 +1351,7 @@ class Agent:
         if self.talk is None:
             return True
         secret = self.talk.only_in_files(text, self._meant.said if self._meant is not None else text, self.made.listed(text, 40) if self.made is not None else "")
-        return not secret or skillbook._yes(self._ask_first(f"I would look this up on the web: {text} But {_listed_words(secret[:3])} comes from your files. Is that fine?", config.ANSWER_TIMEOUT_S))
+        return not secret or self._agrees(f"I would look this up on the web: {text} But {_listed_words(secret[:3])} comes from your files. Is that fine?")
 
     def _find_out(self, goal: str) -> TaskResult:
         """Find it on the web and tell the answer, instead of only showing a page of results."""
@@ -1335,6 +1390,8 @@ class Agent:
         if found.options and (self._data is None or time.monotonic() - self._data[1] > 5):  # a service's own data is fuller
             self._data = webdata.rows_as_file(found.question, [{"Name": o.name, "Facts": o.facts} for o in found.options],
                                               config.WORKSPACE_DIR / "found"), time.monotonic()
+        if len(found.options) > 2:
+            self.show_board(Board(found.question, [Points([(o.name, o.facts) for o in found.options], numbered=True)], found.advice or found.said))
         self._speak(found.said)
         self._find_names = [option.name for option in found.options] + names_in(f"x {found.question}")
         self.report((found.advice or f"I found {len(found.options)}." if found.options else found.said) + listing, look="say")
@@ -1890,6 +1947,8 @@ class Agent:
               steps: list[dict[str, Any]], craft: Craft | None, picture: str | None,
               craft_notes: Sequence[str]) -> TaskResult:
         """Observe, decide and act until the goal is met."""
+        if self.window is not None:
+            self.window.step_back()
         memories: list[str] | None = None
         app_name = ""
         denials = 0
@@ -2857,7 +2916,7 @@ class Agent:
             if path.is_file() and path.suffix.lower() in _OPENS:
                 self._show_file(path)
         return doer.Tools(read, gather, find, listed, web, offers, calculate, app, windows, program, remind,
-                          lambda question: self._ask_first(question, config.ANSWER_TIMEOUT_S), place, lambda what, back: hand.back.append((what, back)), show, self._handed_over, self._tell_result, self._best_way, self._best_examples, self.made, change_program, open_made)
+                          lambda question: self._ask_first(question, config.ANSWER_TIMEOUT_S), place, lambda what, back: hand.back.append((what, back)), show, self._handed_over, self._tell_result, self._best_way, self._best_examples, self.made, change_program, open_made, self.show_board if self.window is not None else None, self.think)
 
     def _build(self, goal: str, way: jobs.Way, data: Path | None = None, app: bool = False) -> TaskResult | None:
         """Finished files or a small program. None if another way suits the request better. ``data`` becomes part of a program."""
@@ -3566,6 +3625,8 @@ class Agent:
                and not ABORT_EVENT.is_set()):
             if self.is_speaking() and time.monotonic() < spoken_by:  # the time runs from the end of the question
                 deadline = time.monotonic() + self._answer_time
+            elif self._asks_in_window and self.window is not None and self.window.is_open:  # a plan to study needs its time
+                deadline = max(deadline, self.window.touched + config.BOARD_WAIT_S)
             elif self._overlay.typing:  # and there is time to go on after a look at something else
                 deadline = max(deadline, time.monotonic() + 10.0)
             try:
@@ -3724,6 +3785,7 @@ def connect_voice_mode(agent: Agent, overlay: Overlay) -> VoiceMode:
 
     overlay.connect(on_event, level, lambda: mode.speaking)
     agent.can_type = True
+    agent.window = Window(lambda text: agent.on_display_event("text", text))
     agent.speaker, agent.is_speaking = mode.announce, lambda: mode.speaking
     agent.hush = mode.quiet
     agent.listen_up = mode.listen_for_answer
@@ -3896,6 +3958,8 @@ def main() -> int:
         overlay.show("loading", "Closing")
         kill_switch.stop()
         hands.stop()
+        if agent.window is not None:
+            agent.window.stop()
         if single is not None:
             single.close()
         if mode is not None:

@@ -422,9 +422,13 @@ Click the island or press Ctrl+Space and just talk. Douglas answers aloud and yo
   Explorer or have open. Long files: Douglas reads the telling places first; say "read all of it" for every part.
   The first time it asks whether it may read your documents. All of them take about ten seconds. What it read stays in memory only and is gone when Douglas
   closes. Delete `may_read_files.txt` to take the permission back.
+- **Showing things.** "Show me how a heat pump works as a graph", "show me my costs as a chart", "a table that compares these two contracts", "the steps as a
+  list". Douglas also opens his window by himself when seeing is easier than hearing. Click something in it and ask about it. "Show me your thoughts", or a
+  right click on the island, shows step by step what he thought and did. The window uses no internet, and nothing of it is kept when Douglas closes.
 - **Putting a folder in order.** "Organise my downloads" thinks of folders and subfolders for everything that lies there and finds a place for every file,
-  also for hundreds. Your own folders are used where they fit and otherwise left alone. Douglas tells you the plan first; say "yes", "no", or what shall be
-  different, such as "yes, but put everything about studying into one folder". "By file type" and "into folders by year" work too. "Put it back" undoes
+  also for hundreds. Your own folders are used where they fit and otherwise left alone. First a window shows the plan as a graph, with the reasons. Click a
+  folder to see its files, drag files and folders, double-click for another name, or say what shall be different. Nothing moves before your yes, and any
+  way of saying yes will do. "By file type" and "into folders by year" work too. "Put it back" undoes
   all of it until Douglas closes. Open files, downloads that are not finished and folders of projects stay as they are. About 250 files take under two minutes.
 - **Reminders**: "remind me tomorrow at nine to call the bank", "set a timer for ten minutes", "what are my reminders",
   "cancel the reminder about the bank". They are spoken also while the microphone is off, but only while Douglas runs.

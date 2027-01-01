@@ -15,6 +15,7 @@ from typing import Annotated
 from pydantic import BaseModel, ConfigDict, Field
 
 from core import filework
+from core.board import Branch, Tree
 from core.filetext import PICTURES
 from core.vlm_client import VLMClient
 
@@ -39,6 +40,7 @@ class Folder(_Form):
 
 
 class Structure(_Form):
+    why: str = Field(default="", max_length=700)
     folders: list[Folder] = Field(min_length=1, max_length=45)
 
 
@@ -56,6 +58,7 @@ class Plan:
     folders: list[Folder]
     places: dict[Path, str] = field(default_factory=dict)  # where each file shall go, below the folder
     unplaced: list[Path] = field(default_factory=list)
+    why: str = ""
 
     def counts(self) -> Counter[str]:
         return Counter(self.places.values())
@@ -68,11 +71,18 @@ class Plan:
         return "\n".join(f"{path}: {so_many(count)}" for path, count in sorted(self.counts().items()))
 
 
+def whole(text: str) -> str:
+    """Without a last sentence that was broken off."""
+    text = text.strip()
+    return text if not text or text[-1] in ".!?)" else text[:max(text.rfind(c) for c in ".!?") + 1]
+
+
 def so_many(count: int) -> str:
     return f"{count} file{'s' if count != 1 else ''}"
 
 
 _STRUCTURE = """You put a folder full of files in order for its owner, as somebody who is excellent at this. You see everything that lies there and decide which folders there shall be. Each file gets its place afterwards, by what you say here.
+why: your thoughts, said to the owner as "you" in two or three short sentences, at most 50 words: what their files are about, why this order fits them, and what you were not sure about.
 folders: every folder that shall hold files. path: its name, with "/" before the name of a subfolder, at most three levels. holds: what belongs there, so clearly that everybody would put the same files there.
 First find out what these files are for in the life of their owner, and where they would look for each one. Then find the structure in which they find everything fastest: also in a year, also with many more files. Every file of the list must have a place where it clearly belongs, and only one. If the owner says how it shall be sorted, such as by kind or by year, the whole structure follows that and nothing else. Otherwise what is used together stays together, whatever kind of file it is. A folder with very many files is hard to look through, a folder with one or two is a detour. The names are short and say exactly what is inside.
 Folders that are there already belong to the owner: if files fit there, use that folder with exactly its path, and never make a second one for the same thing. Write the names in the language of the names that are there; if they are mixed, in English.
@@ -224,7 +234,107 @@ def plan(vlm: VLMClient, folder: Path, files: Sequence[Path], read: Read, look: 
     if stop() or not places:
         return None
     places = _no_detours(places, list(known))
-    return Plan(folders, places, [p for p in files if p not in places])
+    return Plan(folders, places, [p for p in files if p not in places], whole(reply.why) if reply is not None else "")
+
+
+def as_tree(made: Plan, folder: Path) -> Tree:
+    """The plan to look at and to change with the mouse. Every change goes into the plan itself."""
+    known = {k.lower() for k in there_already(folder)}
+
+    def drawn() -> Tree:
+        why = {f.path.lower(): f.holds for f in made.folders}
+        inside: dict[str, list[str]] = {}
+        for path, place in made.places.items():
+            parts = place.split("/")
+            for depth in range(1, len(parts) + 1):
+                inside.setdefault("/".join(parts[:depth]), [])
+            inside[place].append(path.name)
+        weight = made.main()
+        order = sorted(inside, key=lambda p: (-weight[p.split("/")[0]], p.split("/")[0].lower(), p.lower()))
+        return Tree(folder.name, [Branch(p, sorted(inside[p], key=str.lower), why.get(p.lower(), ""), p.lower() not in known and not (folder / p).is_dir()) for p in order], edit=edit)
+
+    def edit(what: str, one: str, other: str, third: str) -> Tree | str:
+        try:
+            if what == "move":  # a file, from one folder into another
+                path = next((p for p, place in made.places.items() if p.name == one and place == other), None)
+                if path is None:
+                    return "That file is not there any more"
+                if third:
+                    made.places[path] = third
+                else:  # back to where it lies now
+                    del made.places[path]
+                    made.unplaced.append(path)
+            else:
+                if what == "rename":
+                    target = "/".join([*one.split("/")[:-1], filework.good_name(other.replace("/", " ").replace("\\", " "))])
+                else:
+                    target = "/".join(filter(None, (other, one.split("/")[-1])))
+                if other == one or target.startswith(f"{one}/"):
+                    return "A folder cannot go into itself"
+                below = [p for p in made.places.values() if p == one or p.startswith(f"{one}/")]
+                if max((len(f"{target}{p[len(one):]}".split("/")) for p in below), default=1) > _LEVELS + 1:
+                    return "That would be too many levels"
+                for path, place in made.places.items():
+                    if place == one or place.startswith(f"{one}/"):
+                        made.places[path] = target + place[len(one):]
+                made.folders = [Folder(path=(target + f.path[len(one):])[:90], holds=f.holds) if f.path == one or f.path.startswith(f"{one}/") else f for f in made.folders]
+        except filework.FileTrouble as error:
+            return str(error)
+        return drawn()
+    return drawn()
+
+
+class Step(_Form):
+    folder: str = Field(max_length=90)
+    files: list[int] = Field(max_length=150)
+    into: str = Field(max_length=90)
+
+
+class Changes(_Form):
+    another_order: bool
+    steps: list[Step] = Field(max_length=25)
+
+
+_CHANGES = """The owner of some files looks at your plan of folders for them and wants something different. Say with which steps the plan becomes what they want.
+another_order: true only if the whole idea of the order shall be another, such as by year instead of by subject, or far fewer folders everywhere; then steps is [].
+steps: each takes files to another folder. folder: the path of a folder of the plan, exactly as it stands there. files: [] for everything in it and below it, or the numbers of single files. into: the path of the folder they go to, a new one or one that is there; "" if they shall stay where they lie now, unsorted.
+To give a folder another name, everything in it goes into the new path. To put a folder inside another one, into is both names with "/" between them; to dissolve it, into is only the other one. Do exactly what they want and nothing more."""
+
+
+def changed(vlm: VLMClient, made: Plan, wish: str, stop: Stop) -> bool:
+    """Does what the user wants different, at once. False if that needs a new plan."""
+    files = sorted(made.places, key=lambda p: (made.places[p].lower(), p.name.lower()))
+    shown, last = [], ""
+    for i, path in enumerate(files, 1):
+        if made.places[path] != last:
+            last = made.places[path]
+            shown.append(f"FOLDER {last}")
+        shown.append(f"{i}. {path.name[:60]}")
+    if sum(map(len, shown)) > _ROOM:  # too many to name each one: whole folders can still be moved
+        shown = [f"FOLDER {place}: {so_many(count)}" for place, count in sorted(made.counts().items())]
+    reply = vlm.ask(Changes, _CHANGES, "THE PLAN:\n" + "\n".join(shown) + f"\n\nWHAT THE OWNER WANTS: {wish}", stop)
+    if reply is None or reply.another_order or not reply.steps:
+        return False
+    before = dict(made.places)
+    for step in reply.steps:
+        source = step.folder.strip("/ ").replace("\\", "/")
+        fair = _fair([Folder(path=step.into, holds="")], []) if len(step.into.strip("/ ")) > 1 else []
+        if step.into.strip("/ ") and not fair:
+            continue
+        into = fair[0].path if fair else ""
+        chosen = [files[n - 1] for n in step.files if 0 < n <= len(files)] or [p for p, place in before.items() if place.lower() == source.lower() or place.lower().startswith(f"{source.lower()}/")]
+        for path in chosen:
+            place = before[path]
+            if not into:
+                made.places.pop(path, None)
+                made.unplaced.append(path)
+            elif step.files:
+                made.places[path] = into
+            else:  # what is below it comes along
+                made.places[path] = "/".join(f"{into}{place[len(source):]}".split("/")[:_LEVELS + 1])
+        if into and not step.files:
+            made.folders = [Folder(path=f"{into}{f.path[len(source):]}"[:90], holds=f.holds) if f.path.lower() == source.lower() or f.path.lower().startswith(f"{source.lower()}/") else f for f in made.folders]
+    return made.places != before
 
 
 def in_words(made: Plan, folder: Path) -> str:
